@@ -1,0 +1,42 @@
+# Build / Packaging outputs
+build/
+dist/
+*.spec
+*.egg-info/
+.eggs/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local runtime data, databases, and sensitive config
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+config.json
+.env
+.env.*
+cookies.txt
+*.cookie
+
+# IDE / OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

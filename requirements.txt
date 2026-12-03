@@ -1,0 +1,12 @@
+# Runtime dependencies
+requests>=2.31.0
+numpy>=1.26.0
+pandas>=2.2.0
+scipy>=1.13.0
+statsmodels>=0.14.0
+matplotlib>=3.9.0
+pillow>=10.0.0
+
+# Build & test dependencies
+pyinstaller>=6.10.0
+pytest>=8.0.0
