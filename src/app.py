@@ -7,6 +7,7 @@ import ctypes
 from datetime import datetime
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import webbrowser
@@ -14,8 +15,19 @@ from typing import Any
 
 from src.buff_client import BuffClient
 from src.charts import ForecastChartPanel
-from src.models import ForecastResult, ItemInfo, MarketSnapshot
+from src.models import (
+    ForecastResult,
+    ItemInfo,
+    MarketSnapshot,
+    RentalRecord,
+    RentVsBuyAnalysis,
+)
 from src.predictor import predict_3m_floor
+from src.rental_analyzer import (
+    analyze_rent_vs_buy,
+    compare_horizons,
+    select_effective_daily_rent,
+)
 from src.storage import Storage
 from src.vanilla_catalog import (
     get_all_knife_types,
@@ -482,6 +494,329 @@ class KnifeCatalogDialog(tk.Toplevel):
         self.destroy()
 
 
+RENTAL_PLATFORMS = ("悠悠有品", "网易BUFF", "C5", "其他")
+
+
+class RentalRecordDialog(tk.Toplevel):
+    """Modal dialog for recording, editing, and managing CS2 item rental rates."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        storage: Storage,
+        watchlist: list[ItemInfo],
+        preselect_goods_id: int | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title("饰品租金记录与管理（用于租买性价比对比）")
+        self.configure(bg=BG_SURFACE)
+        self.geometry("940x600")
+        self.minsize(780, 500)
+        self.transient(parent)
+        self.grab_set()
+
+        self.storage = storage
+        self.watchlist = list(watchlist)
+        self.changed = False
+        self._editing_record_id: int | None = None
+        self._records_by_id: dict[int, RentalRecord] = {}
+
+        self._label_to_item: dict[str, ItemInfo] = {}
+        item_labels: list[str] = []
+        default_label = ""
+        for item in self.watchlist:
+            lbl = f"{item.name_cn} ({item.goods_id})"
+            self._label_to_item[lbl] = item
+            item_labels.append(lbl)
+            if preselect_goods_id is not None and item.goods_id == preselect_goods_id:
+                default_label = lbl
+        if not default_label and item_labels:
+            default_label = item_labels[0]
+
+        self.item_var = tk.StringVar(value=default_label)
+        self.daily_rent_var = tk.StringVar(value="")
+        self.short_rent_var = tk.StringVar(value="")
+        self.long_rent_var = tk.StringVar(value="")
+        self.deposit_var = tk.StringVar(value="0")
+        self.platform_var = tk.StringVar(value="悠悠有品")
+        self.note_var = tk.StringVar(value="")
+        self.only_current_var = tk.BooleanVar(value=False)
+        self.history_count_var = tk.StringVar(value="")
+        self.editing_hint_var = tk.StringVar(value="当前模式：新增记录")
+
+        self._build_ui(item_labels)
+        self._refresh_history_table()
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+    def _build_ui(self, item_labels: list[str]) -> None:
+        container = ttk.Frame(self, style="Surface.TFrame", padding=14)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            container,
+            text="饰品租金记录与管理（记录平台日租/短租/长租/押金）",
+            style="SectionTitle.TLabel",
+        ).pack(anchor="w")
+        ttk.Label(
+            container,
+            text="保存后将自动对比“租赁总成本”与“AI预估未来跌幅+卖出手续费”，并在主表与走势图中给出租买建议。",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 10))
+
+        form = ttk.Frame(container, style="Card.TFrame", padding=12)
+        form.pack(fill=tk.X, pady=(0, 10))
+
+        # Row 0: Item + Platform + Deposit
+        ttk.Label(form, text="选择饰品:", style="KpiTitle.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.item_combo = ttk.Combobox(
+            form,
+            textvariable=self.item_var,
+            values=item_labels,
+            width=34,
+            state="readonly" if item_labels else "normal",
+        )
+        self.item_combo.grid(row=0, column=1, columnspan=3, sticky="we", padx=(0, 12))
+        self.item_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_item_changed())
+
+        ttk.Label(form, text="租借平台:", style="KpiTitle.TLabel").grid(row=0, column=4, sticky="w", padx=(0, 4))
+        ttk.Combobox(
+            form,
+            textvariable=self.platform_var,
+            values=list(RENTAL_PLATFORMS),
+            width=12,
+        ).grid(row=0, column=5, sticky="w", padx=(0, 12))
+
+        ttk.Label(form, text="押金 (¥):", style="KpiTitle.TLabel").grid(row=0, column=6, sticky="w", padx=(0, 4))
+        ttk.Entry(form, textvariable=self.deposit_var, width=12).grid(row=0, column=7, sticky="w")
+
+        # Row 1: Daily rent, short-term, long-term
+        ttk.Label(form, text="标准日租金 (¥/天)*:", style="KpiTitle.TLabel").grid(row=1, column=0, sticky="w", pady=(8, 0), padx=(0, 4))
+        ttk.Entry(form, textvariable=self.daily_rent_var, width=12).grid(row=1, column=1, sticky="w", pady=(8, 0), padx=(0, 12))
+
+        ttk.Label(form, text="短租日租 (可选,≤15天):", style="KpiTitle.TLabel").grid(row=1, column=2, sticky="w", pady=(8, 0), padx=(0, 4))
+        ttk.Entry(form, textvariable=self.short_rent_var, width=12).grid(row=1, column=3, sticky="w", pady=(8, 0), padx=(0, 12))
+
+        ttk.Label(form, text="长租日租 (可选,≥30天):", style="KpiTitle.TLabel").grid(row=1, column=4, sticky="w", pady=(8, 0), padx=(0, 4))
+        ttk.Entry(form, textvariable=self.long_rent_var, width=12).grid(row=1, column=5, sticky="w", pady=(8, 0), padx=(0, 12))
+
+        ttk.Label(form, text="备注:", style="KpiTitle.TLabel").grid(row=1, column=6, sticky="w", pady=(8, 0), padx=(0, 4))
+        ttk.Entry(form, textvariable=self.note_var, width=18).grid(row=1, column=7, sticky="we", pady=(8, 0))
+
+        # Row 2: Action buttons
+        btn_bar = ttk.Frame(form, style="Card.TFrame")
+        btn_bar.grid(row=2, column=0, columnspan=8, sticky="we", pady=(10, 0))
+
+        ttk.Button(btn_bar, text="保存为新记录", style="Accent.TButton", command=self._save_new).pack(side=tk.LEFT, padx=(0, 8))
+        self.update_btn = ttk.Button(btn_bar, text="更新选中记录", command=self._update_existing, state="disabled")
+        self.update_btn.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(btn_bar, text="清空表单", command=self._clear_form).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(btn_bar, textvariable=self.editing_hint_var, style="KpiTitle.TLabel").pack(side=tk.LEFT)
+
+        # History filter bar
+        filter_row = ttk.Frame(container, style="Surface.TFrame")
+        filter_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Checkbutton(
+            filter_row,
+            text="仅显示当前选中饰品的历史记录",
+            variable=self.only_current_var,
+            command=self._refresh_history_table,
+        ).pack(side=tk.LEFT)
+        ttk.Label(filter_row, textvariable=self.history_count_var, style="Muted.TLabel").pack(side=tk.RIGHT)
+
+        # History Treeview
+        tree_wrap = ttk.Frame(container, style="Surface.TFrame")
+        tree_wrap.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("id", "item_name", "daily_rent", "tier_rents", "deposit", "platform", "note", "recorded_at")
+        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", selectmode="browse")
+        specs = [
+            ("id", "ID", 50, "center"),
+            ("item_name", "饰品名称", 200, "w"),
+            ("daily_rent", "标准日租(¥)", 95, "e"),
+            ("tier_rents", "短租 / 长租(¥)", 125, "center"),
+            ("deposit", "押金(¥)", 85, "e"),
+            ("platform", "平台", 85, "center"),
+            ("note", "备注", 145, "w"),
+            ("recorded_at", "记录时间", 130, "center"),
+        ]
+        for cid, heading, width, anchor in specs:
+            self.tree.heading(cid, text=heading)
+            self.tree.column(cid, width=width, anchor=anchor)
+
+        vsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.bind("<Double-1>", lambda _e: self._load_selected_into_form())
+
+        footer = ttk.Frame(container, style="Surface.TFrame", padding=(0, 10, 0, 0))
+        footer.pack(fill=tk.X)
+        ttk.Button(footer, text="载入选中记录到表单 (Quick-fill)", command=self._load_selected_into_form).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(footer, text="删除选中记录", command=self._delete_selected).pack(side=tk.LEFT)
+        ttk.Button(footer, text="完成并关闭", style="Accent.TButton", command=self.destroy).pack(side=tk.RIGHT)
+
+    def _on_item_changed(self) -> None:
+        if self.only_current_var.get():
+            self._refresh_history_table()
+
+    def _selected_item(self) -> ItemInfo | None:
+        return self._label_to_item.get(self.item_var.get())
+
+    @staticmethod
+    def _parse_optional_positive(raw: str, label: str) -> float | None:
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            val = float(s)
+        except ValueError as exc:
+            raise ValueError(f"{label} 必须是数字") from exc
+        if val <= 0:
+            raise ValueError(f"{label} 必须大于 0（若不设置请留空）")
+        return val
+
+    def _build_record_from_form(self, record_id: int | None = None) -> RentalRecord:
+        item = self._selected_item()
+        if item is None:
+            raise ValueError("请先选择一个饰品")
+        try:
+            daily_rent = float(self.daily_rent_var.get().strip())
+        except ValueError as exc:
+            raise ValueError("标准日租金必须是有效的数字") from exc
+        if daily_rent <= 0:
+            raise ValueError("标准日租金必须大于 0")
+
+        short_rent = self._parse_optional_positive(self.short_rent_var.get(), "短租日租")
+        long_rent = self._parse_optional_positive(self.long_rent_var.get(), "长租日租")
+
+        dep_raw = self.deposit_var.get().strip() or "0"
+        try:
+            deposit = float(dep_raw)
+        except ValueError as exc:
+            raise ValueError("押金必须是数字") from exc
+        if deposit < 0:
+            raise ValueError("押金不能为负数")
+
+        platform = self.platform_var.get().strip() or "悠悠有品"
+        note = self.note_var.get().strip()
+
+        return RentalRecord(
+            record_id=record_id,
+            goods_id=item.goods_id,
+            item_name_cn=item.name_cn,
+            daily_rent=round(daily_rent, 2),
+            short_term_daily_rent=round(short_rent, 2) if short_rent is not None else None,
+            long_term_daily_rent=round(long_rent, 2) if long_rent is not None else None,
+            deposit=round(deposit, 2),
+            platform=platform,
+            note=note,
+            recorded_at=int(time.time()),
+        )
+
+    def _save_new(self) -> None:
+        try:
+            rec = self._build_record_from_form(record_id=None)
+        except ValueError as exc:
+            messagebox.showwarning("输入校验失败", str(exc), parent=self)
+            return
+        self.storage.add_rental_record(rec)
+        self.changed = True
+        self._clear_form()
+        self._refresh_history_table()
+
+    def _update_existing(self) -> None:
+        if self._editing_record_id is None:
+            return
+        try:
+            rec = self._build_record_from_form(record_id=self._editing_record_id)
+        except ValueError as exc:
+            messagebox.showwarning("输入校验失败", str(exc), parent=self)
+            return
+        self.storage.update_rental_record(rec)
+        self.changed = True
+        self._clear_form()
+        self._refresh_history_table()
+
+    def _clear_form(self) -> None:
+        self._editing_record_id = None
+        self.daily_rent_var.set("")
+        self.short_rent_var.set("")
+        self.long_rent_var.set("")
+        self.deposit_var.set("0")
+        self.note_var.set("")
+        self.update_btn.configure(state="disabled")
+        self.editing_hint_var.set("当前模式：新增记录")
+
+    def _load_selected_into_form(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        rid = int(sel[0])
+        rec = self._records_by_id.get(rid)
+        if rec is None:
+            return
+
+        for lbl, it in self._label_to_item.items():
+            if it.goods_id == rec.goods_id:
+                self.item_var.set(lbl)
+                break
+        self.daily_rent_var.set(f"{rec.daily_rent:.2f}")
+        self.short_rent_var.set(f"{rec.short_term_daily_rent:.2f}" if rec.short_term_daily_rent else "")
+        self.long_rent_var.set(f"{rec.long_term_daily_rent:.2f}" if rec.long_term_daily_rent else "")
+        self.deposit_var.set(f"{rec.deposit:.2f}")
+        self.platform_var.set(rec.platform or "悠悠有品")
+        self.note_var.set(rec.note or "")
+        self._editing_record_id = rec.record_id
+        self.update_btn.configure(state="normal")
+        self.editing_hint_var.set(f"当前模式：正在编辑记录 #{rec.record_id}")
+
+    def _delete_selected(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("提示", "请先在下方记录列表中选择要删除的条目。", parent=self)
+            return
+        rid = int(sel[0])
+        self.storage.delete_rental_record(rid)
+        if self._editing_record_id == rid:
+            self._clear_form()
+        self.changed = True
+        self._refresh_history_table()
+
+    def _refresh_history_table(self) -> None:
+        gid: int | None = None
+        if self.only_current_var.get():
+            item = self._selected_item()
+            gid = item.goods_id if item is not None else None
+        records = self.storage.get_rental_records(goods_id=gid, limit=200)
+        self._records_by_id = {r.record_id: r for r in records if r.record_id is not None}
+
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+
+        for r in records:
+            if r.record_id is None:
+                continue
+            short_s = f"{r.short_term_daily_rent:.2f}" if r.short_term_daily_rent else "--"
+            long_s = f"{r.long_term_daily_rent:.2f}" if r.long_term_daily_rent else "--"
+            t_str = datetime.fromtimestamp(r.recorded_at).strftime("%Y-%m-%d %H:%M") if r.recorded_at > 0 else "--"
+            self.tree.insert(
+                "",
+                "end",
+                iid=str(r.record_id),
+                values=(
+                    r.record_id,
+                    r.item_name_cn,
+                    f"¥{r.daily_rent:.2f}",
+                    f"{short_s} / {long_s}",
+                    f"¥{r.deposit:,.0f}",
+                    r.platform,
+                    r.note,
+                    t_str,
+                ),
+            )
+        self.history_count_var.set(f"共 {len(records)} 条租金记录")
+
+
 class BuffMonitorApp:
     """Main application controller managing Tkinter UI, background fetching, and forecasts."""
 
@@ -509,8 +844,11 @@ class BuffMonitorApp:
         self.items_by_id: dict[int, ItemInfo] = {item.goods_id: item for item in self.watchlist}
         self.snapshots: dict[int, MarketSnapshot] = {}
         self.forecasts: dict[int, ForecastResult] = {}
+        self.rentals: dict[int, RentalRecord] = self.storage.get_latest_rental_map()
+        self.rent_analyses: dict[int, RentVsBuyAnalysis] = {}
 
         self.active_tab: str = "vanilla"
+        self.chart_mode: str = "forecast"
         self.selected_goods_id: int | None = None
         self.sort_col: str = "sell_min"
         self.sort_reverse: bool = True
@@ -523,6 +861,9 @@ class BuffMonitorApp:
 
         self.auto_refresh_var = tk.BooleanVar(value=True)
         self.interval_var = tk.StringVar(value=f"{default_interval}秒")
+        self.horizon_var = tk.StringVar(value="90天")
+        self.fee_var = tk.StringVar(value="2.5%")
+        self.use_long_term_var = tk.BooleanVar(value=True)
         self.filter_var = tk.StringVar(value="")
         self.search_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="就绪：已加载 CS2 无涂装系列基准列表")
@@ -534,6 +875,7 @@ class BuffMonitorApp:
         self._configure_styles()
         self._build_layout()
         self._load_cached_snapshots()
+        self._recompute_rental_analyses()
         self._refresh_tab_counts()
         self._rebuild_table()
         self._update_rate_limit_indicator()
@@ -777,6 +1119,13 @@ class BuffMonitorApp:
         )
         self.catalog_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        self.rental_mgr_btn = ttk.Button(
+            tab_frame,
+            text="租金记录/管理",
+            command=self._open_rental_dialog,
+        )
+        self.rental_mgr_btn.pack(side=tk.LEFT, padx=(6, 0))
+
         # Search & Add to watchlist
         search_frame = ttk.Frame(toolbar, style="Surface.TFrame")
         search_frame.pack(side=tk.RIGHT)
@@ -811,24 +1160,28 @@ class BuffMonitorApp:
             "volume",
             "floor_90d",
             "downside_support",
+            "daily_rent",
+            "rent_advice",
             "confidence",
             "updated",
         )
         self.tree = ttk.Treeview(table_card, columns=columns, show="headings", selectmode="browse")
 
         col_specs = [
-            ("name", "饰品名称", 250, "w"),
-            ("sell_min", "实时最低在售(¥)", 125, "e"),
-            ("buy_max", "最高求购(¥)", 115, "e"),
-            ("volume", "在售/求购量", 105, "center"),
-            ("floor_90d", "预估3个月底价(¥)", 140, "e"),
-            ("downside_support", "预估跌幅/支撑位", 170, "center"),
-            ("confidence", "置信度", 180, "w"),
-            ("updated", "更新时间", 150, "center"),
+            ("name", "饰品名称", 215, "w"),
+            ("sell_min", "实时最低在售(¥)", 110, "e"),
+            ("buy_max", "最高求购(¥)", 100, "e"),
+            ("volume", "在售/求购量", 90, "center"),
+            ("floor_90d", "预估3个月底价(¥)", 120, "e"),
+            ("downside_support", "预估跌幅/支撑位", 145, "center"),
+            ("daily_rent", "日租金(¥)", 88, "e"),
+            ("rent_advice", "租买建议", 88, "center"),
+            ("confidence", "置信度", 145, "w"),
+            ("updated", "更新时间", 130, "center"),
         ]
         for col_id, heading, width, anchor in col_specs:
             self.tree.heading(col_id, text=heading, command=lambda c=col_id: self._on_sort_column(c))
-            self.tree.column(col_id, width=width, minwidth=80, anchor=anchor)
+            self.tree.column(col_id, width=width, minwidth=70, anchor=anchor)
 
         self.tree.tag_configure("even", background="#0d1117")
         self.tree.tag_configure("odd", background="#121821")
@@ -845,16 +1198,66 @@ class BuffMonitorApp:
 
         self.context_menu = tk.Menu(self.root, tearoff=0, bg=BG_ELEVATED, fg=TEXT_PRIMARY)
         self.context_menu.add_command(label="深度刷新此饰品（含盘口）", command=self._refresh_selected_deep)
+        self.context_menu.add_command(label="录入 / 管理此饰品租金", command=self._open_rental_dialog)
         self.context_menu.add_command(label="在 BUFF 网页中打开", command=self._open_selected_in_browser)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="从监控列表移除", command=self._remove_selected_item)
 
-        # Bottom Pane: Left Chart + Right Chinese Summary & Metrics
+        # Bottom Pane: Left Chart (with 2 tabs + horizon/fee controls) + Right Chinese Summary & Metrics
         detail_pane = ttk.PanedWindow(paned, orient=tk.HORIZONTAL)
         paned.add(detail_pane, weight=6)
 
         chart_card = ttk.Frame(detail_pane, style="Surface.TFrame", padding=6)
         detail_pane.add(chart_card, weight=7)
+
+        chart_top_bar = ttk.Frame(chart_card, style="Surface.TFrame", padding=(4, 2, 4, 6))
+        chart_top_bar.pack(fill=tk.X)
+
+        self.chart_tab_buttons: dict[str, ttk.Button] = {}
+        for mode_key, mode_label in (
+            ("forecast", "90天底价预估走势"),
+            ("rent_vs_buy", "租买性价比对比"),
+        ):
+            mbtn = ttk.Button(
+                chart_top_bar,
+                text=mode_label,
+                style="TabActive.TButton" if mode_key == self.chart_mode else "Tab.TButton",
+                command=lambda m=mode_key: self._switch_chart_mode(m),
+            )
+            mbtn.pack(side=tk.LEFT, padx=(0, 6))
+            self.chart_tab_buttons[mode_key] = mbtn
+
+        rv_ctrl = ttk.Frame(chart_top_bar, style="Surface.TFrame")
+        rv_ctrl.pack(side=tk.RIGHT)
+        ttk.Label(rv_ctrl, text="分析周期:", style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        self.horizon_combo = ttk.Combobox(
+            rv_ctrl,
+            textvariable=self.horizon_var,
+            values=["30天", "60天", "90天"],
+            width=6,
+            state="readonly",
+        )
+        self.horizon_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.horizon_combo.bind("<<ComboboxSelected>>", self._on_rent_params_changed)
+
+        ttk.Label(rv_ctrl, text="卖出费率:", style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        self.fee_combo = ttk.Combobox(
+            rv_ctrl,
+            textvariable=self.fee_var,
+            values=["0%", "1.5%", "2.0%", "2.5%", "3.0%", "5.0%"],
+            width=6,
+        )
+        self.fee_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.fee_combo.bind("<<ComboboxSelected>>", self._on_rent_params_changed)
+        self.fee_combo.bind("<Return>", self._on_rent_params_changed)
+
+        ttk.Checkbutton(
+            rv_ctrl,
+            text="优先长租价",
+            variable=self.use_long_term_var,
+            command=self._on_rent_params_changed,
+        ).pack(side=tk.LEFT)
+
         self.chart_panel = ForecastChartPanel(chart_card)
         self.chart_panel.pack(fill=tk.BOTH, expand=True)
 
@@ -925,13 +1328,35 @@ class BuffMonitorApp:
             command=self._refresh_selected_deep,
         )
         self.deep_refresh_btn.pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(action_row, text="录入租金", command=self._open_rental_dialog).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_row, text="在BUFF网页打开", command=self._open_selected_in_browser).pack(side=tk.LEFT)
 
-        ttk.Label(parent, text="预测方法与风险说明", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
+        # Rent-vs-Buy comparison summary card
+        rv_card = ttk.Frame(parent, style="Card.TFrame", padding=(10, 8))
+        rv_card.pack(fill=tk.X, pady=(0, 8))
+
+        rv_header = ttk.Frame(rv_card, style="Card.TFrame")
+        rv_header.pack(fill=tk.X)
+        ttk.Label(rv_header, text="租买性价比对比评估", style="KpiTitle.TLabel").pack(side=tk.LEFT)
+        self.rv_verdict_var = tk.StringVar(value="未录入租金")
+        self.rv_verdict_label = ttk.Label(rv_header, textvariable=self.rv_verdict_var, style="KpiAmber.TLabel")
+        self.rv_verdict_label.pack(side=tk.RIGHT)
+
+        self.rv_cost_var = tk.StringVar(value="请点击“录入租金”记录日租金")
+        self.rv_metrics_var = tk.StringVar(value="年化租售比: --  |  盈亏平衡跌幅: --")
+        self.rv_horizons_var = tk.StringVar(value="30/60/90天对比: --")
+
+        ttk.Label(rv_card, textvariable=self.rv_cost_var, style="KpiVal.TLabel").pack(anchor="w", pady=(4, 1))
+        ttk.Label(rv_card, textvariable=self.rv_metrics_var, style="KpiTitle.TLabel").pack(anchor="w")
+        ttk.Label(rv_card, textvariable=self.rv_horizons_var, style="KpiTitle.TLabel", wraplength=400).pack(
+            anchor="w", pady=(2, 0)
+        )
+
+        ttk.Label(parent, text="预测方法与租买决策说明", style="SectionTitle.TLabel").pack(anchor="w", pady=(2, 4))
 
         self.summary_text = tk.Text(
             parent,
-            height=8,
+            height=7,
             wrap="word",
             bg=BG_ROOT,
             fg=TEXT_PRIMARY,
@@ -973,9 +1398,94 @@ class BuffMonitorApp:
         items.sort(key=self._sort_key_for_item, reverse=self.sort_reverse)
         return items
 
+    def _selected_horizon_days(self) -> int:
+        raw = self.horizon_var.get().replace("天", "").strip()
+        try:
+            val = int(raw)
+            return val if val in (30, 60, 90) else 90
+        except ValueError:
+            return 90
+
+    def _selected_sell_fee_rate(self) -> float:
+        raw = self.fee_var.get().replace("%", "").strip()
+        try:
+            pct = float(raw)
+        except ValueError:
+            pct = 2.5
+        pct = max(0.0, min(25.0, pct))
+        return pct / 100.0
+
+    def _recompute_rental_analyses(self, goods_id: int | None = None) -> None:
+        fee_rate = self._selected_sell_fee_rate()
+        use_long = bool(self.use_long_term_var.get())
+        target_ids = [goods_id] if goods_id is not None else list(self.items_by_id.keys())
+        for gid in target_ids:
+            snap = self.snapshots.get(gid)
+            fc = self.forecasts.get(gid)
+            rental = self.rentals.get(gid)
+            if snap is not None and fc is not None and rental is not None:
+                self.rent_analyses[gid] = analyze_rent_vs_buy(
+                    snapshot=snap,
+                    forecast=fc,
+                    rental=rental,
+                    horizon_days=90,
+                    sell_fee_rate=fee_rate,
+                    use_long_term_rent=use_long,
+                )
+            else:
+                self.rent_analyses.pop(gid, None)
+
+    def _current_item_analysis(self, goods_id: int) -> RentVsBuyAnalysis | None:
+        snap = self.snapshots.get(goods_id)
+        fc = self.forecasts.get(goods_id)
+        rental = self.rentals.get(goods_id)
+        if snap is None or fc is None or rental is None:
+            return None
+        return analyze_rent_vs_buy(
+            snapshot=snap,
+            forecast=fc,
+            rental=rental,
+            horizon_days=self._selected_horizon_days(),
+            sell_fee_rate=self._selected_sell_fee_rate(),
+            use_long_term_rent=bool(self.use_long_term_var.get()),
+        )
+
+    def _switch_chart_mode(self, mode: str) -> None:
+        self.chart_mode = mode
+        for key, btn in self.chart_tab_buttons.items():
+            btn.configure(style="TabActive.TButton" if key == mode else "Tab.TButton")
+        if self.selected_goods_id is not None:
+            self._render_detail_panel(self.selected_goods_id)
+        else:
+            self.chart_panel.clear()
+
+    def _on_rent_params_changed(self, _event: Any = None) -> None:
+        self._recompute_rental_analyses()
+        self._rebuild_table()
+        if self.selected_goods_id is not None:
+            self._render_detail_panel(self.selected_goods_id)
+
+    def _open_rental_dialog(self) -> None:
+        dlg = RentalRecordDialog(
+            self.root,
+            storage=self.storage,
+            watchlist=self.watchlist,
+            preselect_goods_id=self.selected_goods_id,
+        )
+        self.root.wait_window(dlg)
+        if dlg.changed:
+            self.rentals = self.storage.get_latest_rental_map()
+            self._recompute_rental_analyses()
+            self._rebuild_table()
+            if self.selected_goods_id is not None:
+                self._render_detail_panel(self.selected_goods_id)
+            self.status_var.set("已更新饰品租金记录并重新计算租买性价比对比")
+
     def _sort_key_for_item(self, item: ItemInfo) -> Any:
         snap = self.snapshots.get(item.goods_id)
         fc = self.forecasts.get(item.goods_id)
+        rental = self.rentals.get(item.goods_id)
+        rv = self.rent_analyses.get(item.goods_id)
         col = self.sort_col
 
         if col == "name":
@@ -990,6 +1500,12 @@ class BuffMonitorApp:
             return fc.predicted_floor_90d if fc else -1.0
         if col == "downside_support":
             return fc.downside_risk_pct if fc else -1.0
+        if col == "daily_rent":
+            if rental is None:
+                return -1.0
+            return select_effective_daily_rent(rental, 90, bool(self.use_long_term_var.get()))
+        if col == "rent_advice":
+            return rv.recommendation_score if rv else -999.0
         if col == "confidence":
             return fc.confidence if fc else ""
         if col == "updated":
@@ -1030,9 +1546,19 @@ class BuffMonitorApp:
     def _row_values(self, item: ItemInfo) -> tuple[str, ...]:
         snap = self.snapshots.get(item.goods_id)
         fc = self.forecasts.get(item.goods_id)
+        rental = self.rentals.get(item.goods_id)
+        rv = self.rent_analyses.get(item.goods_id)
         display_name = item.name_cn
+
+        if rental is not None:
+            eff_rent = select_effective_daily_rent(rental, 90, bool(self.use_long_term_var.get()))
+            rent_txt = f"¥{eff_rent:.2f}/天"
+        else:
+            rent_txt = "未记录"
+        advice_txt = rv.recommendation if rv is not None else "-"
+
         if snap is None or fc is None:
-            return (display_name, "待刷新", "--", "--", "--", "--", "--", "--")
+            return (display_name, "待刷新", "--", "--", "--", "--", rent_txt, advice_txt, "--", "--")
 
         downside_txt = f"-{fc.downside_risk_pct:.1f}% / {_fmt_cny(fc.support_level)}"
         vol_txt = f"{snap.sell_num} / {snap.buy_num}" if (snap.sell_num or snap.buy_num) else "0 / 0"
@@ -1043,6 +1569,8 @@ class BuffMonitorApp:
             vol_txt,
             _fmt_cny(fc.predicted_floor_90d),
             downside_txt,
+            rent_txt,
+            advice_txt,
             fc.confidence,
             self._format_updated_cell(snap),
         )
@@ -1112,8 +1640,16 @@ class BuffMonitorApp:
             self.detail_sub_var.set(f"{item.name_en}  |  BUFF Goods ID: {item.goods_id}  |  状态: 待刷新")
             for var in self.kpi_vars.values():
                 var.set("--")
+            self.rv_verdict_var.set("待刷新价格")
+            self.rv_verdict_label.configure(style="KpiAmber.TLabel")
+            self.rv_cost_var.set("等待行情刷新后计算租买对比")
+            self.rv_metrics_var.set("年化租售比: --  |  盈亏平衡跌幅: --")
+            self.rv_horizons_var.set("30/60/90天对比: --")
             self._set_summary_text("暂无该饰品的实时行情缓存，请点击右上角“立即刷新”或下方“深度刷新此饰品”。")
-            self.chart_panel.update_chart(None, None, item.name_cn)
+            if self.chart_mode == "rent_vs_buy":
+                self.chart_panel.update_rent_vs_buy_chart(None, item.name_cn)
+            else:
+                self.chart_panel.update_chart(None, None, item.name_cn)
             return
 
         src_desc = _describe_price_source(snap)
@@ -1145,15 +1681,59 @@ class BuffMonitorApp:
         )
         self.kpi_vars["support_conf"].set(f"{_fmt_cny(fc.support_level)}  |  {fc.confidence}")
 
-        summary_lines = [
+        rental = self.rentals.get(goods_id)
+        analysis = self._current_item_analysis(goods_id)
+        if rental is not None and analysis is not None:
+            if analysis.recommendation in ("建议租赁", "偏建议租赁"):
+                self.rv_verdict_label.configure(style="KpiGreen.TLabel")
+            elif analysis.recommendation == "租买接近":
+                self.rv_verdict_label.configure(style="KpiAmber.TLabel")
+            else:
+                self.rv_verdict_label.configure(style="KpiRed.TLabel")
+            self.rv_verdict_var.set(f"{analysis.recommendation} (评分 {analysis.recommendation_score:+.0f})")
+            self.rv_cost_var.set(
+                f"{analysis.horizon_days}天总租金 {_fmt_cny(analysis.total_rent_cost)}  vs  "
+                f"底价买入成本 {_fmt_cny(analysis.buy_downside_cost)}"
+            )
+            be_days = f"{analysis.breakeven_days_at_floor:.0f}天" if analysis.breakeven_days_at_floor is not None else "--"
+            self.rv_metrics_var.set(
+                f"生效日租 ¥{analysis.effective_daily_rent:.2f}/天 ({rental.platform})  |  "
+                f"年化租售比 {analysis.annualized_rent_yield_pct:.1f}%  |  "
+                f"盈亏平衡跌幅 {analysis.breakeven_drop_pct:.1f}% (底价平衡 {be_days})"
+            )
+            multi = compare_horizons(
+                snapshot=snap,
+                forecast=fc,
+                rental=rental,
+                horizons=(30, 60, 90),
+                sell_fee_rate=self._selected_sell_fee_rate(),
+                use_long_term_rent=bool(self.use_long_term_var.get()),
+            )
+            self.rv_horizons_var.set(
+                "30/60/90天结论: " + "  |  ".join(f"{a.horizon_days}天:{a.recommendation}" for a in multi)
+            )
+        else:
+            self.rv_verdict_var.set("未录入租金")
+            self.rv_verdict_label.configure(style="KpiAmber.TLabel")
+            self.rv_cost_var.set("请点击“录入租金”填写日租/长租价格")
+            self.rv_metrics_var.set("年化租售比: --  |  盈亏平衡跌幅: --")
+            self.rv_horizons_var.set("30/60/90天对比: --")
+
+        summary_lines = []
+        if analysis is not None:
+            summary_lines.append(f"【租买决策建议】{analysis.summary_text}")
+        summary_lines.extend([
             f"【实时性状态】{src_desc}（采集时间：{datetime.fromtimestamp(snap.fetched_at).strftime('%Y-%m-%d %H:%M:%S') if snap.fetched_at > 0 else '--'}）"
             + (f"；异常说明：{snap.live_error}" if snap.live_error else ""),
             f"【预测模型】{fc.method_summary}",
             f"【数据来源】{snap.data_note or '实时公开盘口'}",
             "【风险提示】“预估3个月底价”基于未来90天模拟运行最小值的低分位与历史/盘口支撑位综合测算，仅作量化参考，不构成交易建议。",
-        ]
+        ])
         self._set_summary_text("\n\n".join(summary_lines))
-        self.chart_panel.update_chart(snap, fc, item.name_cn)
+        if self.chart_mode == "rent_vs_buy":
+            self.chart_panel.update_rent_vs_buy_chart(analysis, item.name_cn)
+        else:
+            self.chart_panel.update_chart(snap, fc, item.name_cn)
 
     def _set_summary_text(self, content: str) -> None:
         self.summary_text.configure(state="normal")
@@ -1341,6 +1921,7 @@ class BuffMonitorApp:
                     idx, total, item, snap, fc = payload
                     self.snapshots[item.goods_id] = snap
                     self.forecasts[item.goods_id] = fc
+                    self._recompute_rental_analyses(item.goods_id)
                     self._update_single_row(item.goods_id)
                     if self.selected_goods_id == item.goods_id:
                         self._render_detail_panel(item.goods_id)
@@ -1357,6 +1938,7 @@ class BuffMonitorApp:
                     ok_count, err_count, last_err = payload
                     self._is_refreshing = False
                     self.refresh_btn.configure(state="normal")
+                    self._recompute_rental_analyses()
                     self._rebuild_table()
                     if self.selected_goods_id is not None:
                         self._render_detail_panel(self.selected_goods_id)
@@ -1372,6 +1954,7 @@ class BuffMonitorApp:
                     self.deep_refresh_btn.configure(state="normal")
                     self.snapshots[item.goods_id] = snap
                     self.forecasts[item.goods_id] = fc
+                    self._recompute_rental_analyses(item.goods_id)
                     self._update_single_row(item.goods_id)
                     if self.selected_goods_id == item.goods_id:
                         self._render_detail_panel(item.goods_id)
@@ -1537,22 +2120,24 @@ class BuffMonitorApp:
             self._on_tree_select()
             self.context_menu.tk_popup(event.x_root, event.y_root)
 
-    def _export_csv(self) -> None:
+    def _export_csv(self, filepath: str | None = None) -> None:
         items = self._visible_items()
         if not items:
             messagebox.showinfo("提示", "当前列表没有可导出的数据。", parent=self.root)
             return
 
-        default_name = f"CS2_BUFF_无涂装底价预测_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-        filepath = filedialog.asksaveasfilename(
-            parent=self.root,
-            title="导出 CSV 预测报告",
-            defaultextension=".csv",
-            initialfile=default_name,
-            filetypes=[("CSV 文件 (*.csv)", "*.csv"), ("所有文件", "*.*")],
-        )
-        if not filepath:
-            return
+        interactive = filepath is None
+        if filepath is None:
+            default_name = f"CS2_BUFF_无涂装底价预测_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            filepath = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="导出 CSV 预测报告",
+                defaultextension=".csv",
+                initialfile=default_name,
+                filetypes=[("CSV 文件 (*.csv)", "*.csv"), ("所有文件", "*.*")],
+            )
+            if not filepath:
+                return
 
         headers = [
             "Goods ID",
@@ -1572,6 +2157,11 @@ class BuffMonitorApp:
             "预估涨跌幅(%)",
             "下行风险(%)",
             "关键支撑位(¥)",
+            "日租金(¥)",
+            "90天总租金(¥)",
+            "年化租售比(%)",
+            "盈亏平衡跌幅(%)",
+            "租买建议",
             "置信度",
             "预测方法与风险说明",
             "数据备注",
@@ -1585,6 +2175,13 @@ class BuffMonitorApp:
                 for item in items:
                     snap = self.snapshots.get(item.goods_id)
                     fc = self.forecasts.get(item.goods_id)
+                    rental = self.rentals.get(item.goods_id)
+                    rv = self.rent_analyses.get(item.goods_id)
+                    eff_rent = (
+                        select_effective_daily_rent(rental, 90, bool(self.use_long_term_var.get()))
+                        if rental is not None
+                        else None
+                    )
                     writer.writerow([
                         item.goods_id,
                         item.name_cn,
@@ -1603,6 +2200,11 @@ class BuffMonitorApp:
                         f"{fc.expected_change_pct:.2f}" if fc else "",
                         f"{fc.downside_risk_pct:.2f}" if fc else "",
                         f"{fc.support_level:.2f}" if fc else "",
+                        f"{eff_rent:.2f}" if eff_rent is not None else "",
+                        f"{rv.total_rent_cost:.2f}" if rv else "",
+                        f"{rv.annualized_rent_yield_pct:.2f}" if rv else "",
+                        f"{rv.breakeven_drop_pct:.2f}" if rv else "",
+                        rv.recommendation if rv else "",
                         fc.confidence if fc else "",
                         fc.method_summary if fc else "",
                         snap.data_note if snap else "",
@@ -1611,9 +2213,13 @@ class BuffMonitorApp:
                         else "",
                     ])
             self.status_var.set(f"已导出 CSV 报告至 {filepath}")
-            messagebox.showinfo("导出成功", f"预测报告已成功导出到：\n{filepath}", parent=self.root)
+            if interactive:
+                messagebox.showinfo("导出成功", f"预测报告已成功导出到：\n{filepath}", parent=self.root)
         except OSError as exc:
-            messagebox.showerror("导出失败", f"写入 CSV 文件失败：\n{exc}", parent=self.root)
+            if interactive:
+                messagebox.showerror("导出失败", f"写入 CSV 文件失败：\n{exc}", parent=self.root)
+            else:
+                raise
 
     def shutdown(self) -> None:
         """Stop background work, cancel timers, and destroy the Tk window cleanly."""

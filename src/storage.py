@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 import sqlite3
@@ -10,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.models import ItemInfo, MarketSnapshot, PricePoint
+from src.models import ItemInfo, MarketSnapshot, PricePoint, RentalRecord
 
 
 def get_default_data_dir() -> Path:
@@ -87,6 +88,21 @@ class Storage:
                         icon_url TEXT NOT NULL DEFAULT '',
                         added_at INTEGER NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS rental_records (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        goods_id INTEGER NOT NULL,
+                        item_name_cn TEXT NOT NULL,
+                        daily_rent REAL NOT NULL,
+                        short_term_daily_rent REAL,
+                        long_term_daily_rent REAL,
+                        deposit REAL NOT NULL DEFAULT 0.0,
+                        platform TEXT NOT NULL DEFAULT '悠悠有品',
+                        note TEXT NOT NULL DEFAULT '',
+                        recorded_at INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_rental_records_goods_time
+                        ON rental_records (goods_id, recorded_at DESC, id DESC);
                     """
                 )
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
@@ -404,3 +420,184 @@ class Storage:
         for item in items:
             self.add_to_watchlist(item)
         return self.get_watchlist()
+
+    # ------------------------------------------------------------------
+    # Rental Price Records Management
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_rental_record(row: sqlite3.Row) -> RentalRecord:
+        return RentalRecord(
+            record_id=int(row["id"]),
+            goods_id=int(row["goods_id"]),
+            item_name_cn=str(row["item_name_cn"]),
+            daily_rent=float(row["daily_rent"]),
+            short_term_daily_rent=(
+                float(row["short_term_daily_rent"])
+                if row["short_term_daily_rent"] is not None
+                else None
+            ),
+            long_term_daily_rent=(
+                float(row["long_term_daily_rent"])
+                if row["long_term_daily_rent"] is not None
+                else None
+            ),
+            deposit=float(row["deposit"]),
+            platform=str(row["platform"]),
+            note=str(row["note"]),
+            recorded_at=int(row["recorded_at"]),
+        )
+
+    def add_rental_record(self, record: RentalRecord) -> RentalRecord:
+        """Persist a new RentalRecord and return a copy with its generated record_id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO rental_records (
+                        goods_id, item_name_cn, daily_rent,
+                        short_term_daily_rent, long_term_daily_rent,
+                        deposit, platform, note, recorded_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(record.goods_id),
+                        str(record.item_name_cn),
+                        float(record.daily_rent),
+                        float(record.short_term_daily_rent)
+                        if record.short_term_daily_rent is not None
+                        else None,
+                        float(record.long_term_daily_rent)
+                        if record.long_term_daily_rent is not None
+                        else None,
+                        float(record.deposit),
+                        str(record.platform),
+                        str(record.note),
+                        int(record.recorded_at),
+                    ),
+                )
+                conn.commit()
+                new_id = int(cur.lastrowid) if cur.lastrowid is not None else None
+            finally:
+                conn.close()
+        return replace(record, record_id=new_id)
+
+    def update_rental_record(self, record: RentalRecord) -> None:
+        """Update an existing RentalRecord matched by record.record_id."""
+        if record.record_id is None:
+            raise ValueError("Cannot update RentalRecord without record_id")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE rental_records
+                    SET goods_id = ?,
+                        item_name_cn = ?,
+                        daily_rent = ?,
+                        short_term_daily_rent = ?,
+                        long_term_daily_rent = ?,
+                        deposit = ?,
+                        platform = ?,
+                        note = ?,
+                        recorded_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        int(record.goods_id),
+                        str(record.item_name_cn),
+                        float(record.daily_rent),
+                        float(record.short_term_daily_rent)
+                        if record.short_term_daily_rent is not None
+                        else None,
+                        float(record.long_term_daily_rent)
+                        if record.long_term_daily_rent is not None
+                        else None,
+                        float(record.deposit),
+                        str(record.platform),
+                        str(record.note),
+                        int(record.recorded_at),
+                        int(record.record_id),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def delete_rental_record(self, record_id: int) -> None:
+        """Delete a rental record by primary key id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM rental_records WHERE id = ?", (int(record_id),))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_rental_records(
+        self,
+        goods_id: int | None = None,
+        limit: int = 200,
+    ) -> list[RentalRecord]:
+        """Return saved rental records ordered newest-first (`recorded_at DESC, id DESC`)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                if goods_id is not None:
+                    rows = conn.execute(
+                        """
+                        SELECT id, goods_id, item_name_cn, daily_rent,
+                               short_term_daily_rent, long_term_daily_rent,
+                               deposit, platform, note, recorded_at
+                        FROM rental_records
+                        WHERE goods_id = ?
+                        ORDER BY recorded_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (int(goods_id), max(1, int(limit))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, goods_id, item_name_cn, daily_rent,
+                               short_term_daily_rent, long_term_daily_rent,
+                               deposit, platform, note, recorded_at
+                        FROM rental_records
+                        ORDER BY recorded_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (max(1, int(limit)),),
+                    ).fetchall()
+                return [self._row_to_rental_record(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_latest_rental(self, goods_id: int) -> RentalRecord | None:
+        """Return the most recent RentalRecord for `goods_id`, or None."""
+        records = self.get_rental_records(goods_id=goods_id, limit=1)
+        return records[0] if records else None
+
+    def get_latest_rental_map(self) -> dict[int, RentalRecord]:
+        """Return a mapping of `goods_id -> latest RentalRecord` across all recorded items."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, goods_id, item_name_cn, daily_rent,
+                           short_term_daily_rent, long_term_daily_rent,
+                           deposit, platform, note, recorded_at
+                    FROM rental_records
+                    ORDER BY recorded_at DESC, id DESC
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+        latest: dict[int, RentalRecord] = {}
+        for r in rows:
+            gid = int(r["goods_id"])
+            if gid not in latest:
+                latest[gid] = self._row_to_rental_record(r)
+        return latest

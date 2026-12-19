@@ -15,7 +15,7 @@ import matplotlib.dates as mdates
 from matplotlib.figure import Figure
 import matplotlib.ticker as mticker
 
-from src.models import ForecastResult, MarketSnapshot
+from src.models import ForecastResult, MarketSnapshot, RentVsBuyAnalysis
 
 # Dark financial terminal palette shared with app.py
 BG_PANEL = "#161b22"
@@ -292,6 +292,161 @@ class ForecastChartPanel(ttk.Frame):
 
         self.ax.set_title(
             f"{title_name}  |  90天底价预估走势图 [{source_tag}]",
+            color=TEXT_PRIMARY,
+            fontsize=10.5,
+            fontweight="bold",
+            pad=10,
+            loc="left",
+        )
+
+        legend = self.ax.legend(
+            loc="upper left",
+            fontsize=7.8,
+            facecolor=BG_PANEL,
+            edgecolor=BORDER_COLOR,
+            labelcolor=TEXT_PRIMARY,
+            framealpha=0.88,
+            ncol=2,
+        )
+        legend.set_zorder(10)
+
+        self.canvas.draw_idle()
+
+    def update_rent_vs_buy_chart(
+        self,
+        analysis: RentVsBuyAnalysis | None,
+        item_name: str = "",
+    ) -> None:
+        """Plot cumulative rent cost vs buy downside/median net costs across the horizon."""
+        if analysis is None or not analysis.daily_cum_rent:
+            title_prefix = f"【{item_name}】" if item_name else "当前饰品"
+            self.clear(
+                f"{title_prefix}暂无租金记录\n"
+                "请点击上方“租金记录/管理”或右侧“录入租金”填写日租金，即可对比租买性价比曲线"
+            )
+            return
+
+        self.ax.clear()
+        self._style_axes()
+
+        n = min(
+            len(analysis.daily_cum_rent),
+            len(analysis.daily_buy_downside_cost),
+            len(analysis.daily_buy_median_cost),
+        )
+        if n <= 0:
+            self.clear("暂无有效的租买对比曲线数据")
+            return
+
+        days = list(range(1, n + 1))
+        cum_rent = analysis.daily_cum_rent[:n]
+        buy_floor = analysis.daily_buy_downside_cost[:n]
+        buy_median = analysis.daily_buy_median_cost[:n]
+
+        # Shading between cumulative rent and floor-scenario buy cost
+        self.ax.fill_between(
+            days,
+            cum_rent,
+            buy_floor,
+            where=[r <= b for r, b in zip(cum_rent, buy_floor)],
+            interpolate=True,
+            color=COLOR_MEDIAN,
+            alpha=0.12,
+            label="租赁省钱区间 (底价情景)",
+            zorder=2,
+        )
+        self.ax.fill_between(
+            days,
+            cum_rent,
+            buy_floor,
+            where=[r > b for r, b in zip(cum_rent, buy_floor)],
+            interpolate=True,
+            color=COLOR_FLOOR,
+            alpha=0.10,
+            label="买断省钱区间 (底价情景)",
+            zorder=2,
+        )
+
+        self.ax.plot(
+            days,
+            cum_rent,
+            color=COLOR_SUPPORT,
+            linewidth=2.2,
+            label=f"累计租金成本 (¥{analysis.total_rent_cost:,.0f})",
+            zorder=5,
+        )
+        self.ax.plot(
+            days,
+            buy_floor,
+            color=COLOR_FLOOR,
+            linewidth=2.0,
+            linestyle="--",
+            label=f"买入底价情景成本 (¥{analysis.buy_downside_cost:,.0f})",
+            zorder=4,
+        )
+        self.ax.plot(
+            days,
+            buy_median,
+            color=COLOR_MEDIAN,
+            linewidth=1.8,
+            linestyle="-.",
+            label=f"买入中位情景净成本 (¥{analysis.buy_median_net_cost:,.0f})",
+            zorder=4,
+        )
+
+        self.ax.axhline(0.0, color=TEXT_MUTED, linewidth=0.9, linestyle=":", alpha=0.75)
+
+        # Highlight crossover point where cumulative rent crosses floor buy cost
+        cross_day: int | None = None
+        for idx in range(1, n):
+            prev_diff = cum_rent[idx - 1] - buy_floor[idx - 1]
+            curr_diff = cum_rent[idx] - buy_floor[idx]
+            if (prev_diff <= 0 <= curr_diff) or (prev_diff >= 0 >= curr_diff):
+                cross_day = days[idx]
+                break
+
+        if cross_day is not None:
+            cross_cost = cum_rent[cross_day - 1]
+            self.ax.axvline(cross_day, color=COLOR_HISTORY, linewidth=1.1, linestyle=":", alpha=0.85, zorder=3)
+            self.ax.scatter([cross_day], [cross_cost], color=COLOR_HISTORY, s=46, zorder=6)
+            self.ax.annotate(
+                f"成本交叉 第{cross_day}天 (¥{cross_cost:,.0f})",
+                xy=(cross_day, cross_cost),
+                xytext=(8, 10),
+                textcoords="offset points",
+                color=COLOR_HISTORY,
+                fontsize=8.5,
+                fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.2", fc=BG_PANEL, ec=COLOR_HISTORY, alpha=0.92),
+            )
+        elif analysis.breakeven_days_at_floor is not None and 0 < analysis.breakeven_days_at_floor <= n:
+            b_day = analysis.breakeven_days_at_floor
+            self.ax.axvline(b_day, color=COLOR_HISTORY, linewidth=1.1, linestyle=":", alpha=0.85, zorder=3)
+            self.ax.annotate(
+                f"底价盈亏平衡 ≈{b_day:.0f}天",
+                xy=(b_day, cum_rent[min(n - 1, max(0, int(round(b_day)) - 1))]),
+                xytext=(8, -16),
+                textcoords="offset points",
+                color=COLOR_HISTORY,
+                fontsize=8.5,
+                fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.2", fc=BG_PANEL, ec=COLOR_HISTORY, alpha=0.92),
+            )
+
+        all_vals = cum_rent + buy_floor + buy_median + [0.0]
+        v_min = min(all_vals)
+        v_max = max(all_vals)
+        span = max(v_max - v_min, 50.0)
+        self.ax.set_ylim(v_min - span * 0.12, v_max + span * 0.18)
+        self.ax.set_xlim(1, max(2, n))
+
+        self.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"¥{x:,.0f}"))
+        self.ax.xaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"第{int(x)}天"))
+        self.ax.xaxis.set_major_locator(mticker.MaxNLocator(integer=True, nbins=7))
+
+        title_name = item_name or f"Goods #{analysis.goods_id}"
+        self.ax.set_title(
+            f"{title_name}  |  {analysis.horizon_days}天租买累计成本对比 [{analysis.recommendation}]",
             color=TEXT_PRIMARY,
             fontsize=10.5,
             fontweight="bold",

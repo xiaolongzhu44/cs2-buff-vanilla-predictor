@@ -56,6 +56,8 @@ def build() -> int:
         "--hidden-import",
         "src.predictor",
         "--hidden-import",
+        "src.rental_analyzer",
+        "--hidden-import",
         "src.storage",
         "--hidden-import",
         "src.vanilla_catalog",
