@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BUFF Lens — CS2 无涂装饰品监控与底价预测</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Subtle initial boot overlay while waiting for pywebview bridge -->
+  <div id="boot-overlay" class="boot-overlay" role="status" aria-live="polite">
+    <div class="boot-card">
+      <div class="boot-logo">
+        <svg viewBox="0 0 40 40" width="44" height="44" aria-hidden="true">
+          <defs>
+            <linearGradient id="bootAurora" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#4F8BFF" />
+              <stop offset="52%" stop-color="#8B5CF6" />
+              <stop offset="100%" stop-color="#38BDF8" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#bootAurora)" opacity="0.16" />
+          <path d="M11 26.5L18.5 11L23 19.5L29 13.5L25.5 29H15L11 26.5Z" fill="url(#bootAurora)" />
+          <circle cx="29" cy="13.5" r="2.6" fill="#38BDF8" />
+        </svg>
+      </div>
+      <div class="boot-title">BUFF Lens</div>
+      <div id="boot-status" class="boot-sub">正在连接本地行情引擎…</div>
+      <div class="boot-bar"><span></span></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="34" height="34">
+            <defs>
+              <linearGradient id="brandAurora" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#4F8BFF" />
+                <stop offset="50%" stop-color="#8B5CF6" />
+                <stop offset="100%" stop-color="#38BDF8" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#brandAurora)" />
+            <path d="M10.5 26L18.2 11L22.6 19.2L29.2 13L25.6 28.5H14.5L10.5 26Z" fill="#FFFFFF" fill-opacity="0.95" />
+            <circle cx="29.2" cy="13" r="2.4" fill="#E0F2FE" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">BUFF Lens</div>
+          <div class="brand-sub">CS2 无涂装监控</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="overview" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="2" />
+              <rect x="14" y="3" width="7" height="7" rx="2" />
+              <rect x="3" y="14" width="7" height="7" rx="2" />
+              <rect x="14" y="14" width="7" height="7" rx="2" />
+            </svg>
+          </span>
+          <span class="nav-label">总览监控</span>
+          <span id="nav-badge-overview" class="nav-badge tabular">20</span>
+        </button>
+
+        <button class="nav-item" data-view="gallery" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <circle cx="8.5" cy="9.5" r="1.5" />
+              <path d="M21 15l-4.5-4.5L7 20" />
+            </svg>
+          </span>
+          <span class="nav-label">刀具涂装库</span>
+          <span id="nav-badge-gallery" class="nav-badge tabular">3427</span>
+        </button>
+
+        <button class="nav-item" data-view="rentals" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2v20M17 6.5c0-1.9-2.2-3.5-5-3.5s-5 1.6-5 3.5S9.2 10 12 10s5 1.6 5 3.5S14.8 17 12 17s-5-1.6-5-3.5" />
+            </svg>
+          </span>
+          <span class="nav-label">租金管理</span>
+          <span id="nav-badge-rentals" class="nav-badge tabular">0</span>
+        </button>
+
+        <button class="nav-item" data-view="positions" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 17l6-6 4 4 8-8" />
+              <path d="M14 7h7v7" />
+            </svg>
+          </span>
+          <span class="nav-label">我的持仓</span>
+          <span id="nav-badge-positions" class="nav-badge tabular">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-meta-card">
+          <div class="meta-card-title">
+            <span class="dot-aurora"></span>
+            <span>费率基准 (2026)</span>
+          </div>
+          <div class="meta-row">
+            <span>出售手续费</span>
+            <span id="sidebar-sell-fee" class="mono tabular">1.5%</span>
+          </div>
+          <div class="meta-row">
+            <span>提现费率</span>
+            <span class="mono tabular">1.0% (≥¥2)</span>
+          </div>
+          <div class="meta-row">
+            <span>分析周期</span>
+            <span id="sidebar-horizon" class="mono tabular">90天</span>
+          </div>
+        </div>
+        <div class="sidebar-footnote">
+          <span class="offline-dot"></span>
+          <span>本地离线渲染 · 零外部依赖</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="workspace">
+      <!-- Top Header Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="view-title" class="view-title">总览监控</h1>
+          <div id="live-status-pill" class="status-pill status-cache" title="当前数据源与最近刷新时间">
+            <span class="status-dot"></span>
+            <span id="live-status-text">等待连接</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <label class="select-pill" title="自动刷新间隔">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <select id="auto-refresh-select" aria-label="自动刷新间隔">
+              <option value="0">关闭</option>
+              <option value="30">30秒</option>
+              <option value="60" selected>60秒</option>
+              <option value="180">180秒</option>
+            </select>
+          </label>
+
+          <button id="btn-refresh-all" class="btn btn-primary" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            <span>立即刷新</span>
+          </button>
+
+          <button id="btn-theme-toggle" class="btn btn-tonal btn-icon-label" type="button" title="切换深色 / 浅色主题">
+            <svg id="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+            <svg id="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <circle cx="12" cy="12" r="4.5" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+            <span id="theme-label">深色</span>
+          </button>
+
+          <button id="btn-cookie" class="btn btn-ghost" type="button" title="配置网易 BUFF Cookie 凭据">
+            <span id="cookie-dot" class="indicator-dot dot-amber"></span>
+            <span>Cookie凭据</span>
+          </button>
+
+          <button id="btn-export-csv" class="btn btn-ghost" type="button" title="导出当前分析结果为 CSV">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>导出CSV</span>
+          </button>
+        </div>
+
+        <!-- Slim Animated Progress Bar -->
+        <div id="topbar-progress" class="topbar-progress" hidden>
+          <div id="topbar-progress-fill" class="topbar-progress-fill"></div>
+        </div>
+      </header>
+
+      <!-- Refresh task mini banner (only shown while background task runs) -->
+      <div id="task-banner" class="task-banner" hidden>
+        <div class="task-spinner"></div>
+        <span id="task-banner-text">正在刷新行情…</span>
+        <span id="task-banner-count" class="mono tabular">0/0</span>
+      </div>
+
+      <!-- Views Container -->
+      <main class="views-container">
+        <!-- VIEW 1: 总览监控 -->
+        <section id="view-overview" class="view active" aria-label="总览监控">
+          <!-- KPI Summary Strip -->
+          <div class="kpi-strip">
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">监控饰品 / 在线率</span>
+                <span class="kpi-icon-well well-blue">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 20V10M18 20V4M6 20v-4" stroke-linecap="round" />
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpi-watched-value">--</div>
+              <div class="kpi-sub" id="kpi-watched-sub">正在统计在线状态</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">已录租金 / 均租买比</span>
+                <span class="kpi-icon-well well-emerald">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 1.8" stroke-linecap="round" />
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpi-rent-value">--</div>
+              <div class="kpi-sub" id="kpi-rent-sub">年化租买收益率</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">持仓成本 / 净市值</span>
+                <span class="kpi-icon-well well-violet">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="6" width="18" height="13" rx="2.5" />
+                    <path d="M3 10h18" />
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpi-portfolio-value">--</div>
+              <div class="kpi-sub tabular" id="kpi-portfolio-sub">未实现盈亏</div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">止损预警数量</span>
+                <span class="kpi-icon-well well-coral">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M12 9v4M12 17h.01" stroke-linecap="round" />
+                    <path d="M10.3 3.9L1.8 18.2A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z" />
+                  </svg>
+                </span>
+              </div>
+              <div class="kpi-value tabular" id="kpi-alert-value">--</div>
+              <div class="kpi-sub" id="kpi-alert-sub">风险评分 ≥ 60 或跌破止损</div>
+            </div>
+          </div>
+
+          <!-- Flagship Split: Watchlist Table + Hero Right Inspector -->
+          <div class="overview-split">
+            <!-- Left Panel: Watchlist Table -->
+            <div class="panel table-panel">
+              <div class="panel-toolbar">
+                <div class="segmented" id="overview-category-pills" role="tablist" aria-label="饰品分类筛选">
+                  <button class="seg-btn active" data-cat="vanilla" type="button">无涂装</button>
+                  <button class="seg-btn" data-cat="held" type="button">持仓</button>
+                  <button class="seg-btn" data-cat="all" type="button">全部</button>
+                  <button class="seg-btn" data-cat="other" type="button">其他</button>
+                </div>
+
+                <div class="toolbar-actions">
+                  <label class="search-box">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+                    </svg>
+                    <input id="overview-search" type="search" placeholder="筛选名称或ID…" />
+                  </label>
+                  <button id="btn-open-add-modal" class="btn btn-tonal btn-sm" type="button">+ 添加饰品</button>
+                  <button id="btn-batch-rent-overview" class="btn btn-ghost btn-sm" type="button" title="批量抓取关注饰品的 BUFF 实盘租金">批量抓租金</button>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table" id="watchlist-table">
+                  <thead>
+                    <tr>
+                      <th data-sort="name" class="sortable">饰品名称</th>
+                      <th data-sort="sell_min" class="sortable num-col">最低在售</th>
+                      <th data-sort="buy_max" class="sortable num-col col-orderbook">求购 / 盘口</th>
+                      <th data-sort="floor_90d" class="sortable num-col">90天底价</th>
+                      <th data-sort="rent" class="sortable num-col">日租 / 建议</th>
+                      <th data-sort="risk" class="sortable center-col">持仓 / 止损</th>
+                    </tr>
+                  </thead>
+                  <tbody id="watchlist-tbody">
+                    <tr>
+                      <td colspan="6" class="table-empty">正在载入关注列表…</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Right Panel: Hero Detail Inspector -->
+            <aside class="panel inspector-panel" id="inspector-panel" aria-label="饰品详情分析">
+              <div id="inspector-empty" class="inspector-empty" hidden>
+                <div class="empty-icon">
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M3 17l6-6 4 4 8-8" />
+                  </svg>
+                </div>
+                <div>请从左侧选择一件饰品查看底价预测与详情</div>
+              </div>
+
+              <div id="inspector-content" class="inspector-content">
+                <!-- Hero Image Preview Banner -->
+                <div class="hero-banner" id="hero-banner">
+                  <div class="hero-bg-rings" aria-hidden="true"></div>
+                  <div class="hero-top-row">
+                    <div id="hero-pills" class="hero-pills"></div>
+                    <div id="hero-source-pill" class="hero-source-pill mono"></div>
+                  </div>
+                  <div class="hero-image-stage">
+                    <img id="hero-image" class="hero-image" alt="" />
+                  </div>
+                  <div class="hero-bottom-row">
+                    <div class="hero-titles">
+                      <div id="hero-name-cn" class="hero-name-cn">--</div>
+                      <div id="hero-name-en" class="hero-name-en">--</div>
+                    </div>
+                    <div id="hero-goods-id" class="hero-id mono">ID --</div>
+                  </div>
+                </div>
+
+                <!-- Quick Action Pills -->
+                <div class="inspector-actions">
+                  <button id="btn-deep-refresh" class="btn btn-tonal btn-sm" type="button">深度刷新</button>
+                  <button id="btn-fetch-rent-item" class="btn btn-tonal btn-sm" type="button">实时读租金</button>
+                  <button id="btn-edit-rent-item" class="btn btn-ghost btn-sm" type="button">录租金</button>
+                  <button id="btn-edit-pos-item" class="btn btn-ghost btn-sm" type="button">录入持仓</button>
+                  <button id="btn-open-buff" class="btn btn-ghost btn-sm" type="button">BUFF网页</button>
+                  <button id="btn-remove-item" class="btn btn-ghost btn-sm btn-danger-ghost" type="button">移出</button>
+                </div>
+
+                <!-- 2x3 Tonal Metric Tiles -->
+                <div class="metric-grid" id="inspector-metrics">
+                  <div class="metric-tile">
+                    <div class="metric-label">最低在售</div>
+                    <div class="metric-value tabular" id="m-sell-min">--</div>
+                    <div class="metric-sub tabular" id="m-sell-num">在售 -- 件</div>
+                  </div>
+                  <div class="metric-tile">
+                    <div class="metric-label">最高求购 / 价差</div>
+                    <div class="metric-value tabular" id="m-buy-max">--</div>
+                    <div class="metric-sub tabular" id="m-spread">价差 --</div>
+                  </div>
+                  <div class="metric-tile">
+                    <div class="metric-label">Steam参考 / 折价</div>
+                    <div class="metric-value tabular" id="m-steam">--</div>
+                    <div class="metric-sub tabular" id="m-discount">挂刀折价 --</div>
+                  </div>
+                  <div class="metric-tile">
+                    <div class="metric-label">90天预估底价</div>
+                    <div class="metric-value tabular" id="m-floor">--</div>
+                    <div class="metric-sub tabular" id="m-downside">下行风险 --</div>
+                  </div>
+                  <div class="metric-tile">
+                    <div class="metric-label">90天中位 / 上沿</div>
+                    <div class="metric-value tabular" id="m-median">--</div>
+                    <div class="metric-sub tabular" id="m-high">上沿 --</div>
+                  </div>
+                  <div class="metric-tile">
+                    <div class="metric-label">关键支撑 / 置信度</div>
+                    <div class="metric-value tabular" id="m-support">--</div>
+                    <div class="metric-sub" id="m-confidence">置信度 --</div>
+                  </div>
+                </div>
+
+                <!-- Interactive HiDPI Canvas Chart Panel -->
+                <div class="chart-card">
+                  <div class="chart-header">
+                    <div class="segmented segmented-sm" id="chart-tabs" role="tablist" aria-label="图表视图">
+                      <button class="seg-btn active" data-tab="forecast" type="button">90天底价预估</button>
+                      <button class="seg-btn" data-tab="rent" type="button">租买性价比</button>
+                      <button class="seg-btn" data-tab="position" type="button">持仓止损与回本</button>
+                    </div>
+                  </div>
+
+                  <div class="chart-controls">
+                    <div class="ctrl-group">
+                      <span class="ctrl-label">周期</span>
+                      <div class="chip-group" id="horizon-chips">
+                        <button class="chip-btn" data-horizon="30" type="button">30天</button>
+                        <button class="chip-btn" data-horizon="60" type="button">60天</button>
+                        <button class="chip-btn active" data-horizon="90" type="button">90天</button>
+                      </div>
+                    </div>
+                    <div class="ctrl-group">
+                      <span class="ctrl-label">手续费</span>
+                      <div class="chip-group" id="fee-chips">
+                        <button class="chip-btn active" data-fee="0.015" type="button">1.5%</button>
+                        <button class="chip-btn" data-fee="0.02" type="button">2.0%</button>
+                        <button class="chip-btn" data-fee="0.025" type="button">2.5%</button>
+                      </div>
+                    </div>
+                    <label class="toggle-chip" title="30天以上优先采用长租日租价">
+                      <input id="toggle-long-term" type="checkbox" checked />
+                      <span>优先长租</span>
+                    </label>
+                  </div>
+
+                  <div class="chart-stage" id="chart-stage">
+                    <canvas id="detail-chart"></canvas>
+                    <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+                    <div id="chart-empty-cta" class="chart-empty-cta" hidden>
+                      <div id="chart-empty-text" class="chart-empty-text">暂无数据</div>
+                      <button id="chart-empty-btn" class="btn btn-tonal btn-sm" type="button">立即录入</button>
+                    </div>
+                  </div>
+
+                  <div id="chart-legend" class="chart-legend"></div>
+                </div>
+
+                <!-- Structured Decision Summary Cards -->
+                <div class="decision-cards">
+                  <div class="decision-card accent-emerald">
+                    <div class="decision-head">
+                      <span class="decision-title">租买性价比评估</span>
+                      <span id="dec-rent-badge" class="pill pill-muted">未录租金</span>
+                    </div>
+                    <p id="dec-rent-text" class="decision-body">录入或实时抓取日租金后，将自动对比租赁成本与预估下跌/手续费损失。</p>
+                  </div>
+
+                  <div class="decision-card accent-coral">
+                    <div class="decision-head">
+                      <span class="decision-title">持仓盈亏与止损评估</span>
+                      <span id="dec-pos-badge" class="pill pill-muted">未持有</span>
+                    </div>
+                    <p id="dec-pos-text" class="decision-body">录入买入价格后，将自动计算 BUFF 余额回本价、RMB 提现回本价及动态止损建议。</p>
+                  </div>
+
+                  <div class="decision-card accent-blue">
+                    <div class="decision-head">
+                      <span class="decision-title">预测模型与趋势说明</span>
+                      <span id="dec-model-badge" class="pill pill-blue">--</span>
+                    </div>
+                    <p id="dec-model-text" class="decision-body">--</p>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- VIEW 2: 刀具涂装库 -->
+        <section id="view-gallery" class="view" aria-label="刀具涂装库">
+          <div class="panel gallery-toolbar-card">
+            <div class="gallery-filters">
+              <label class="search-box search-box-wide">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+                </svg>
+                <input id="gallery-search" type="search" placeholder="搜索官方中文名、英文名、俗称（红网/蝴蝶/爪子）或 BUFF ID…" />
+              </label>
+
+              <label class="filter-select">
+                <span>刀型</span>
+                <select id="gallery-knife">
+                  <option value="">全部刀型</option>
+                </select>
+              </label>
+
+              <label class="filter-select">
+                <span>涂装</span>
+                <select id="gallery-finish">
+                  <option value="">全部涂装</option>
+                </select>
+              </label>
+
+              <label class="filter-select">
+                <span>磨损</span>
+                <select id="gallery-wear">
+                  <option value="">全部磨损</option>
+                </select>
+              </label>
+
+              <label class="filter-select">
+                <span>暗金</span>
+                <select id="gallery-stattrak">
+                  <option value="all">全部</option>
+                  <option value="normal">普通款</option>
+                  <option value="stattrak">StatTrak™ 暗金</option>
+                </select>
+              </label>
+
+              <button id="btn-gallery-reset" class="btn btn-ghost btn-sm" type="button">清空筛选</button>
+            </div>
+
+            <div class="gallery-stats-row">
+              <span id="gallery-count" class="gallery-count tabular">共 3,427 款官方国服刀具 SKU</span>
+              <span class="gallery-hint">图片经本地 HTTP 缓存代理加载，已内置 20 款无涂装刀高清图标</span>
+            </div>
+          </div>
+
+          <div class="gallery-scroll">
+            <div id="gallery-grid" class="gallery-grid"></div>
+            <div id="gallery-empty" class="gallery-empty" hidden>未找到匹配的刀具涂装，试试清空部分筛选条件</div>
+          </div>
+
+          <div class="pagination-bar">
+            <button id="btn-gal-prev" class="btn btn-ghost btn-sm" type="button">上一页</button>
+            <div id="gallery-page-info" class="page-info tabular">第 1 / 1 页</div>
+            <button id="btn-gal-next" class="btn btn-ghost btn-sm" type="button">下一页</button>
+          </div>
+        </section>
+
+        <!-- VIEW 3: 租金管理 -->
+        <section id="view-rentals" class="view" aria-label="租金管理">
+          <div class="panel rentals-toolbar-card">
+            <div class="rentals-head-left">
+              <div class="segmented" id="rentals-source-filter">
+                <button class="seg-btn active" data-src="all" type="button">全部记录</button>
+                <button class="seg-btn" data-src="live" type="button">实盘抓取</button>
+                <button class="seg-btn" data-src="manual" type="button">手动录入</button>
+              </div>
+              <label class="search-box">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
+                </svg>
+                <input id="rentals-search" type="search" placeholder="筛选饰品或平台…" />
+              </label>
+            </div>
+            <div class="rentals-head-right">
+              <button id="btn-batch-rent-view" class="btn btn-primary btn-sm" type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+                <span>一键批量抓取 BUFF 租金</span>
+              </button>
+              <button id="btn-new-rental-record" class="btn btn-tonal btn-sm" type="button">+ 手动录入租金</button>
+            </div>
+          </div>
+
+          <div class="kpi-strip kpi-strip-3">
+            <div class="kpi-card">
+              <div class="kpi-label">已记录租金条数</div>
+              <div class="kpi-value tabular" id="rent-kpi-count">0</div>
+              <div class="kpi-sub" id="rent-kpi-live-split">实盘 0 · 手动 0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">平均年化租买比</div>
+              <div class="kpi-value tabular" id="rent-kpi-yield">--</div>
+              <div class="kpi-sub">按当前关注最低在售计算</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">当前倾向租赁饰品</div>
+              <div class="kpi-value tabular" id="rent-kpi-favor">0</div>
+              <div class="kpi-sub" id="rent-kpi-horizon-note">基于 90 天底价预测</div>
+            </div>
+          </div>
+
+          <div class="panel table-panel table-panel-full">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>饰品</th>
+                    <th class="num-col">综合日租</th>
+                    <th class="num-col">短租 / 长租</th>
+                    <th class="num-col">押金</th>
+                    <th>平台 / 来源</th>
+                    <th class="center-col">租买建议</th>
+                    <th>记录时间</th>
+                    <th>备注</th>
+                    <th class="right-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="rentals-tbody">
+                  <tr><td colspan="9" class="table-empty">暂无租金记录，点击「一键批量抓取 BUFF 租金」快速获取实盘报价</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: 我的持仓 -->
+        <section id="view-positions" class="view" aria-label="我的持仓">
+          <div class="kpi-strip">
+            <div class="kpi-card">
+              <div class="kpi-label">持仓总投入成本</div>
+              <div class="kpi-value tabular" id="pos-kpi-cost">¥0.00</div>
+              <div class="kpi-sub tabular" id="pos-kpi-count">共 0 笔持仓 / 0 件</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">当前净市值 (RMB到手)</div>
+              <div class="kpi-value tabular" id="pos-kpi-net">¥0.00</div>
+              <div class="kpi-sub">已扣除出售与提现手续费</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">累计未实现盈亏</div>
+              <div class="kpi-value tabular" id="pos-kpi-pnl">¥0.00</div>
+              <div class="kpi-sub tabular" id="pos-kpi-pnl-pct">收益率 --</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">预警 / 建议止损</div>
+              <div class="kpi-value tabular" id="pos-kpi-alerts">0</div>
+              <div class="kpi-sub">需重点关注下跌趋势</div>
+            </div>
+          </div>
+
+          <div class="panel positions-toolbar">
+            <div class="segmented" id="positions-filter-pills">
+              <button class="seg-btn active" data-pf="all" type="button">全部持仓</button>
+              <button class="seg-btn" data-pf="hold" type="button">浮盈持有</button>
+              <button class="seg-btn" data-pf="watch" type="button">观望预警</button>
+              <button class="seg-btn" data-pf="stop" type="button">建议止损</button>
+            </div>
+            <div class="toolbar-actions">
+              <label class="filter-select">
+                <span>排序</span>
+                <select id="positions-sort">
+                  <option value="risk">风险评分优先</option>
+                  <option value="pnl_desc">盈亏率降序</option>
+                  <option value="pnl_asc">盈亏率升序</option>
+                  <option value="cost_desc">投入成本降序</option>
+                </select>
+              </label>
+              <button id="btn-new-position" class="btn btn-primary btn-sm" type="button">+ 录入新持仓</button>
+            </div>
+          </div>
+
+          <div class="positions-scroll">
+            <div id="positions-grid" class="positions-grid"></div>
+            <div id="positions-empty" class="positions-empty" hidden>
+              <div class="empty-icon">
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M3 17l6-6 4 4 8-8" />
+                  <path d="M14 7h7v7" />
+                </svg>
+              </div>
+              <div class="empty-title">暂无已录入持仓</div>
+              <div class="empty-sub">录入购买成本后，系统将自动追踪 BUFF 余额回本价、RMB 提现回本价及动态止损建议。</div>
+              <button id="btn-empty-add-position" class="btn btn-primary" type="button">+ 录入第一笔持仓</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: Cookie Credentials -->
+  <div id="modal-cookie" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-cookie-title">
+      <div class="modal-head">
+        <h2 id="modal-cookie-title">接口凭据 · 网易 BUFF Cookie</h2>
+        <button class="modal-close" data-close-modal="modal-cookie" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-callout">
+          配置 Cookie 后可实时抓取网易 BUFF 精确订单簿、成交历史与实盘日租金报价。凭据仅保存在本机 <code>%LOCALAPPDATA%\CS2BuffMonitor\config.json</code>，绝不上传至任何第三方服务器。
+        </div>
+        <div class="field-group">
+          <label class="field-label">当前状态</label>
+          <div id="cookie-preview-box" class="mono-preview">未配置 Cookie</div>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="input-cookie">粘贴新 Cookie（留空并保存可清除）</label>
+          <textarea id="input-cookie" class="input-textarea mono" rows="4" placeholder="例如：session=xxx; csrf_token=xxx; ..."></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-clear-cookie" class="btn btn-ghost btn-danger-ghost" type="button">清除 Cookie</button>
+        <div class="foot-spacer"></div>
+        <button class="btn btn-ghost" data-close-modal="modal-cookie" type="button">取消</button>
+        <button id="btn-save-cookie" class="btn btn-primary" type="button">保存凭据</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Rental Record Editor -->
+  <div id="modal-rental" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-rental-title">
+      <div class="modal-head">
+        <h2 id="modal-rental-title">录入 / 编辑租金</h2>
+        <button class="modal-close" data-close-modal="modal-rental" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-item-strip">
+          <img id="rent-modal-img" class="modal-item-thumb" alt="" />
+          <div class="modal-item-meta">
+            <div id="rent-modal-name" class="modal-item-name">请选择饰品</div>
+            <div id="rent-modal-id" class="modal-item-sub mono">ID --</div>
+          </div>
+          <button id="btn-modal-fetch-live-rent" class="btn btn-tonal btn-sm" type="button">实时读取 BUFF 租金</button>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field-group span-2" id="rent-item-select-group" hidden>
+            <label class="field-label" for="rent-select-goods">选择关注饰品</label>
+            <select id="rent-select-goods" class="input-control"></select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-daily">综合日租 (¥/天)</label>
+            <input id="rent-daily" type="number" min="0" step="0.01" class="input-control tabular" placeholder="如 3.20" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-deposit">押金 (¥)</label>
+            <input id="rent-deposit" type="number" min="0" step="1" class="input-control tabular" placeholder="如 5000" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-short">短租日租 (¥/天, 可选)</label>
+            <input id="rent-short" type="number" min="0" step="0.01" class="input-control tabular" placeholder="≤15天优先使用" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-long">长租日租 (¥/天, 可选)</label>
+            <input id="rent-long" type="number" min="0" step="0.01" class="input-control tabular" placeholder="≥30天优先使用" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-platform">租赁平台</label>
+            <select id="rent-platform" class="input-control">
+              <option value="悠悠有品">悠悠有品</option>
+              <option value="网易BUFF">网易BUFF</option>
+              <option value="C5GAME">C5GAME</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="rent-note">备注</label>
+            <input id="rent-note" type="text" class="input-control" placeholder="例如：含免押券或长租优惠" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="modal-rental" type="button">取消</button>
+        <button id="btn-save-rental" class="btn btn-primary" type="button">保存租金记录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Position Editor with Live Breakeven Preview -->
+  <div id="modal-position" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-labelledby="modal-position-title">
+      <div class="modal-head">
+        <h2 id="modal-position-title">录入 / 编辑持仓</h2>
+        <button class="modal-close" data-close-modal="modal-position" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-item-strip">
+          <img id="pos-modal-img" class="modal-item-thumb" alt="" />
+          <div class="modal-item-meta">
+            <div id="pos-modal-name" class="modal-item-name">请选择饰品</div>
+            <div id="pos-modal-id" class="modal-item-sub mono">ID --</div>
+          </div>
+          <div id="pos-modal-mkt-price" class="modal-mkt-chip tabular">当前卖一 --</div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="field-group span-3" id="pos-item-select-group" hidden>
+            <label class="field-label" for="pos-select-goods">选择持仓饰品</label>
+            <select id="pos-select-goods" class="input-control"></select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-buy-price">买入单价 (¥)</label>
+            <input id="pos-buy-price" type="number" min="0.01" step="0.01" class="input-control tabular" placeholder="如 11500" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-qty">数量</label>
+            <input id="pos-qty" type="number" min="1" step="1" class="input-control tabular" value="1" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-date">购入日期</label>
+            <input id="pos-date" type="date" class="input-control tabular" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-platform">买入平台</label>
+            <select id="pos-platform" class="input-control">
+              <option value="网易BUFF">网易BUFF</option>
+              <option value="悠悠有品">悠悠有品</option>
+              <option value="IGXE">IGXE</option>
+              <option value="Steam社区">Steam社区</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-sell-fee">出售手续费 (%)</label>
+            <input id="pos-sell-fee" type="number" min="0" max="50" step="0.1" class="input-control tabular" value="1.5" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-withdraw-fee">提现手续费 (%)</label>
+            <input id="pos-withdraw-fee" type="number" min="0" max="50" step="0.1" class="input-control tabular" value="1.0" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="pos-stop-pct">硬止损阈值 (%)</label>
+            <input id="pos-stop-pct" type="number" min="1" max="60" step="0.5" class="input-control tabular" value="12.0" />
+          </div>
+          <div class="field-group span-2">
+            <label class="field-label" for="pos-note">备注</label>
+            <input id="pos-note" type="text" class="input-control" placeholder="例如：磨损 0.08、购入理由或心理止盈位" />
+          </div>
+        </div>
+
+        <!-- Live Fee Breakeven Preview -->
+        <div class="live-preview-box">
+          <div class="live-preview-title">实时手续费与回本测算（含 BUFF ¥2.00 最低提现费规则）</div>
+          <div class="live-preview-grid">
+            <div class="lp-item">
+              <span class="lp-label">BUFF 余额回本价</span>
+              <span id="lp-buff-be" class="lp-value tabular amber">--</span>
+            </div>
+            <div class="lp-item">
+              <span class="lp-label">RMB 提现回本价</span>
+              <span id="lp-rmb-be" class="lp-value tabular blue">--</span>
+            </div>
+            <div class="lp-item">
+              <span class="lp-label">参考硬止损价</span>
+              <span id="lp-stop-price" class="lp-value tabular coral">--</span>
+            </div>
+            <div class="lp-item">
+              <span class="lp-label">按当前卖一净盈亏</span>
+              <span id="lp-net-pnl" class="lp-value tabular">--</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="modal-position" type="button">取消</button>
+        <button id="btn-save-position" class="btn btn-primary" type="button">保存持仓</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Search / Add CS2 Item -->
+  <div id="modal-add-item" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-labelledby="modal-add-title">
+      <div class="modal-head">
+        <h2 id="modal-add-title">搜索 / 添加任意 CS2 饰品</h2>
+        <button class="modal-close" data-close-modal="modal-add-item" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="add-search-row">
+          <input id="add-query-input" type="search" class="input-control" placeholder="输入 BUFF goods_id、buff.163.com 链接，或中英文关键词（如：蝴蝶刀 红网）…" />
+          <button id="btn-add-search-local" class="btn btn-tonal" type="button">搜本地库</button>
+          <button id="btn-add-search-remote" class="btn btn-primary" type="button">联网搜BUFF</button>
+        </div>
+
+        <div id="add-direct-bar" class="add-direct-bar" hidden>
+          <span id="add-direct-label">识别到 BUFF ID</span>
+          <button id="btn-add-direct-id" class="btn btn-primary btn-sm" type="button">直接添加关注</button>
+        </div>
+
+        <div class="add-results-meta">
+          <span id="add-results-label">本地 3,427 款官方刀具 SKU 快速检索</span>
+          <button id="btn-restore-vanilla" class="btn btn-ghost btn-sm" type="button">恢复全部 20 款无涂装刀</button>
+        </div>
+
+        <div id="add-results-list" class="add-results-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close-modal="modal-add-item" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Stack -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""PyInstaller build script for packaging CS2 BUFF Vanilla Monitor into a standalone Windows .exe."""
+"""PyInstaller build script for packaging BUFF Lens (PyWebView + Edge WebView2) into a standalone .exe."""
 
 from __future__ import annotations
 
@@ -15,9 +15,14 @@ def build() -> int:
     entry_script = project_root / "main.py"
     dist_dir = project_root / "dist"
     build_dir = project_root / "build"
+
     knives_json = project_root / "src" / "data" / "knives_cn.json"
-    if not knives_json.exists():
-        raise FileNotFoundError(f"Required catalog data missing: {knives_json}")
+    icons_dir = project_root / "src" / "data" / "icons"
+    web_dir = project_root / "src" / "web"
+
+    for required in (knives_json, icons_dir, web_dir / "index.html"):
+        if not required.exists():
+            raise FileNotFoundError(f"Required bundle asset missing: {required}")
 
     cmd = [
         sys.executable,
@@ -39,6 +44,26 @@ def build() -> int:
         str(project_root),
         "--add-data",
         f"{knives_json}{os.pathsep}src/data",
+        "--add-data",
+        f"{icons_dir}{os.pathsep}src/data/icons",
+        "--add-data",
+        f"{web_dir}{os.pathsep}src/web",
+        "--collect-all",
+        "clr_loader",
+        "--collect-all",
+        "pythonnet",
+        "--hidden-import",
+        "webview",
+        "--hidden-import",
+        "webview.platforms.edgechromium",
+        "--hidden-import",
+        "webview.platforms.winforms",
+        "--hidden-import",
+        "clr_loader",
+        "--hidden-import",
+        "pythonnet",
+        "--hidden-import",
+        "bottle",
         "--hidden-import",
         "matplotlib.backends.backend_tkagg",
         "--hidden-import",
@@ -48,6 +73,10 @@ def build() -> int:
         "--hidden-import",
         "sqlite3",
         "--hidden-import",
+        "src.webview_app",
+        "--hidden-import",
+        "src.image_cache",
+        "--hidden-import",
         "src.app",
         "--hidden-import",
         "src.charts",
@@ -56,13 +85,25 @@ def build() -> int:
         "--hidden-import",
         "src.predictor",
         "--hidden-import",
+        "src.position_analyzer",
+        "--hidden-import",
         "src.rental_analyzer",
+        "--hidden-import",
+        "src.rental_client",
         "--hidden-import",
         "src.storage",
         "--hidden-import",
         "src.vanilla_catalog",
         "--hidden-import",
         "src.models",
+        "--exclude-module",
+        "PyQt5",
+        "--exclude-module",
+        "PyQt6",
+        "--exclude-module",
+        "PySide6",
+        "--exclude-module",
+        "PySide2",
         "--exclude-module",
         "scipy",
         "--exclude-module",

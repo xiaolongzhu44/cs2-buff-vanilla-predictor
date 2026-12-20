@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.models import ItemInfo, MarketSnapshot, PricePoint, RentalRecord
+from src.models import ItemInfo, MarketSnapshot, PositionRecord, PricePoint, RentalRecord
 
 
 def get_default_data_dir() -> Path:
@@ -99,16 +99,45 @@ class Storage:
                         deposit REAL NOT NULL DEFAULT 0.0,
                         platform TEXT NOT NULL DEFAULT '悠悠有品',
                         note TEXT NOT NULL DEFAULT '',
-                        recorded_at INTEGER NOT NULL
+                        recorded_at INTEGER NOT NULL,
+                        is_live INTEGER NOT NULL DEFAULT 0,
+                        source_detail TEXT NOT NULL DEFAULT ''
                     );
                     CREATE INDEX IF NOT EXISTS idx_rental_records_goods_time
                         ON rental_records (goods_id, recorded_at DESC, id DESC);
+
+                    CREATE TABLE IF NOT EXISTS positions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        goods_id INTEGER NOT NULL,
+                        item_name_cn TEXT NOT NULL,
+                        buy_price REAL NOT NULL,
+                        bought_at INTEGER NOT NULL,
+                        quantity INTEGER NOT NULL DEFAULT 1,
+                        platform TEXT NOT NULL DEFAULT '网易BUFF',
+                        sell_fee_rate REAL NOT NULL DEFAULT 0.015,
+                        withdraw_fee_rate REAL NOT NULL DEFAULT 0.01,
+                        stop_loss_pct REAL NOT NULL DEFAULT 0.12,
+                        note TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_positions_goods_time
+                        ON positions (goods_id, bought_at DESC, id DESC);
                     """
                 )
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
                 if "price_source" not in cols:
                     conn.execute(
                         "ALTER TABLE snapshots ADD COLUMN price_source TEXT NOT NULL DEFAULT 'buff_live'"
+                    )
+                rental_cols = {
+                    r["name"] for r in conn.execute("PRAGMA table_info(rental_records)").fetchall()
+                }
+                if "is_live" not in rental_cols:
+                    conn.execute(
+                        "ALTER TABLE rental_records ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0"
+                    )
+                if "source_detail" not in rental_cols:
+                    conn.execute(
+                        "ALTER TABLE rental_records ADD COLUMN source_detail TEXT NOT NULL DEFAULT ''"
                     )
                 conn.commit()
             finally:
@@ -148,6 +177,82 @@ class Storage:
         """Save or clear the BUFF Cookie header string in local config."""
         cfg = self.load_config()
         cfg["buff_cookie"] = cookie.strip()
+        self.save_config(cfg)
+
+    def get_theme(self) -> str:
+        """Return saved UI theme ('dark' or 'light', defaulting to 'dark')."""
+        theme = str(self.load_config().get("theme", "dark")).strip().lower()
+        return theme if theme in ("dark", "light") else "dark"
+
+    def set_theme(self, theme: str) -> None:
+        """Persist UI theme ('dark' or 'light') in local config."""
+        cleaned = str(theme).strip().lower()
+        if cleaned not in ("dark", "light"):
+            cleaned = "dark"
+        cfg = self.load_config()
+        cfg["theme"] = cleaned
+        self.save_config(cfg)
+
+    def get_ui_prefs(self) -> dict[str, Any]:
+        """Return UI analysis & refresh preferences with safe defaults."""
+        cfg = self.load_config()
+        raw_horizon = cfg.get("horizon_days", 90)
+        try:
+            horizon = int(raw_horizon)
+        except (TypeError, ValueError):
+            horizon = 90
+        if horizon not in (30, 60, 90):
+            horizon = 90
+
+        raw_fee = cfg.get("sell_fee_rate", 0.015)
+        try:
+            sell_fee = float(raw_fee)
+        except (TypeError, ValueError):
+            sell_fee = 0.015
+        if not (0.0 <= sell_fee <= 0.25):
+            sell_fee = 0.015
+
+        raw_auto = cfg.get("auto_refresh_sec", cfg.get("refresh_interval_sec", 60))
+        try:
+            auto_sec = int(raw_auto)
+        except (TypeError, ValueError):
+            auto_sec = 60
+        if auto_sec < 0:
+            auto_sec = 60
+
+        return {
+            "horizon_days": horizon,
+            "sell_fee_rate": sell_fee,
+            "use_long_term_rent": bool(cfg.get("use_long_term_rent", True)),
+            "auto_refresh_sec": auto_sec,
+        }
+
+    def save_ui_prefs(self, prefs: dict[str, Any]) -> None:
+        """Persist UI analysis & refresh preferences into local config."""
+        cfg = self.load_config()
+        if "horizon_days" in prefs:
+            try:
+                h = int(prefs["horizon_days"])
+                if h in (30, 60, 90):
+                    cfg["horizon_days"] = h
+            except (TypeError, ValueError):
+                pass
+        if "sell_fee_rate" in prefs:
+            try:
+                f = float(prefs["sell_fee_rate"])
+                if 0.0 <= f <= 0.25:
+                    cfg["sell_fee_rate"] = f
+            except (TypeError, ValueError):
+                pass
+        if "use_long_term_rent" in prefs:
+            cfg["use_long_term_rent"] = bool(prefs["use_long_term_rent"])
+        if "auto_refresh_sec" in prefs:
+            try:
+                sec = max(0, int(prefs["auto_refresh_sec"]))
+                cfg["auto_refresh_sec"] = sec
+                cfg["refresh_interval_sec"] = sec
+            except (TypeError, ValueError):
+                pass
         self.save_config(cfg)
 
     # ------------------------------------------------------------------
@@ -412,6 +517,22 @@ class Storage:
             finally:
                 conn.close()
 
+    def update_watchlist_icon(self, goods_id: int, icon_url: str) -> None:
+        """Update cached icon_url for a watchlist item if non-empty (no-op if absent)."""
+        cleaned = str(icon_url).strip()
+        if not cleaned:
+            return
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE watchlist SET icon_url = ? WHERE goods_id = ?",
+                    (cleaned, int(goods_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
     def seed_watchlist_if_empty(self, items: list[ItemInfo]) -> list[ItemInfo]:
         """Populate the watchlist with default items if currently empty, then return it."""
         existing = self.get_watchlist()
@@ -446,6 +567,8 @@ class Storage:
             platform=str(row["platform"]),
             note=str(row["note"]),
             recorded_at=int(row["recorded_at"]),
+            is_live=bool(row["is_live"]) if "is_live" in row.keys() else False,
+            source_detail=str(row["source_detail"]) if "source_detail" in row.keys() else "",
         )
 
     def add_rental_record(self, record: RentalRecord) -> RentalRecord:
@@ -458,8 +581,9 @@ class Storage:
                     INSERT INTO rental_records (
                         goods_id, item_name_cn, daily_rent,
                         short_term_daily_rent, long_term_daily_rent,
-                        deposit, platform, note, recorded_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        deposit, platform, note, recorded_at,
+                        is_live, source_detail
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(record.goods_id),
@@ -475,6 +599,8 @@ class Storage:
                         str(record.platform),
                         str(record.note),
                         int(record.recorded_at),
+                        1 if record.is_live else 0,
+                        str(record.source_detail),
                     ),
                 )
                 conn.commit()
@@ -501,7 +627,9 @@ class Storage:
                         deposit = ?,
                         platform = ?,
                         note = ?,
-                        recorded_at = ?
+                        recorded_at = ?,
+                        is_live = ?,
+                        source_detail = ?
                     WHERE id = ?
                     """,
                     (
@@ -518,6 +646,8 @@ class Storage:
                         str(record.platform),
                         str(record.note),
                         int(record.recorded_at),
+                        1 if record.is_live else 0,
+                        str(record.source_detail),
                         int(record.record_id),
                     ),
                 )
@@ -549,7 +679,8 @@ class Storage:
                         """
                         SELECT id, goods_id, item_name_cn, daily_rent,
                                short_term_daily_rent, long_term_daily_rent,
-                               deposit, platform, note, recorded_at
+                               deposit, platform, note, recorded_at,
+                               is_live, source_detail
                         FROM rental_records
                         WHERE goods_id = ?
                         ORDER BY recorded_at DESC, id DESC
@@ -562,7 +693,8 @@ class Storage:
                         """
                         SELECT id, goods_id, item_name_cn, daily_rent,
                                short_term_daily_rent, long_term_daily_rent,
-                               deposit, platform, note, recorded_at
+                               deposit, platform, note, recorded_at,
+                               is_live, source_detail
                         FROM rental_records
                         ORDER BY recorded_at DESC, id DESC
                         LIMIT ?
@@ -587,7 +719,8 @@ class Storage:
                     """
                     SELECT id, goods_id, item_name_cn, daily_rent,
                            short_term_daily_rent, long_term_daily_rent,
-                           deposit, platform, note, recorded_at
+                           deposit, platform, note, recorded_at,
+                           is_live, source_detail
                     FROM rental_records
                     ORDER BY recorded_at DESC, id DESC
                     """
@@ -601,3 +734,172 @@ class Storage:
             if gid not in latest:
                 latest[gid] = self._row_to_rental_record(r)
         return latest
+
+    # ------------------------------------------------------------------
+    # Purchased Positions Management
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_position_record(row: sqlite3.Row) -> PositionRecord:
+        return PositionRecord(
+            position_id=int(row["id"]),
+            goods_id=int(row["goods_id"]),
+            item_name_cn=str(row["item_name_cn"]),
+            buy_price=float(row["buy_price"]),
+            bought_at=int(row["bought_at"]),
+            quantity=max(1, int(row["quantity"])),
+            platform=str(row["platform"]),
+            sell_fee_rate=float(row["sell_fee_rate"]),
+            withdraw_fee_rate=float(row["withdraw_fee_rate"]),
+            stop_loss_pct=float(row["stop_loss_pct"]),
+            note=str(row["note"]),
+        )
+
+    def add_position(self, position: PositionRecord) -> PositionRecord:
+        """Persist a new PositionRecord and return a copy with its generated position_id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO positions (
+                        goods_id, item_name_cn, buy_price, bought_at,
+                        quantity, platform, sell_fee_rate, withdraw_fee_rate,
+                        stop_loss_pct, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(position.goods_id),
+                        str(position.item_name_cn),
+                        float(position.buy_price),
+                        int(position.bought_at),
+                        max(1, int(position.quantity)),
+                        str(position.platform),
+                        float(position.sell_fee_rate),
+                        float(position.withdraw_fee_rate),
+                        float(position.stop_loss_pct),
+                        str(position.note),
+                    ),
+                )
+                conn.commit()
+                new_id = int(cur.lastrowid) if cur.lastrowid is not None else None
+            finally:
+                conn.close()
+        return replace(position, position_id=new_id)
+
+    def update_position(self, position: PositionRecord) -> None:
+        """Update an existing PositionRecord matched by position.position_id."""
+        if position.position_id is None:
+            raise ValueError("Cannot update PositionRecord without position_id")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE positions
+                    SET goods_id = ?,
+                        item_name_cn = ?,
+                        buy_price = ?,
+                        bought_at = ?,
+                        quantity = ?,
+                        platform = ?,
+                        sell_fee_rate = ?,
+                        withdraw_fee_rate = ?,
+                        stop_loss_pct = ?,
+                        note = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        int(position.goods_id),
+                        str(position.item_name_cn),
+                        float(position.buy_price),
+                        int(position.bought_at),
+                        max(1, int(position.quantity)),
+                        str(position.platform),
+                        float(position.sell_fee_rate),
+                        float(position.withdraw_fee_rate),
+                        float(position.stop_loss_pct),
+                        str(position.note),
+                        int(position.position_id),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def delete_position(self, position_id: int) -> None:
+        """Delete a purchased position record by primary key id."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM positions WHERE id = ?", (int(position_id),))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_positions(
+        self,
+        goods_id: int | None = None,
+        limit: int = 200,
+    ) -> list[PositionRecord]:
+        """Return saved position records ordered newest-first (`bought_at DESC, id DESC`)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                if goods_id is not None:
+                    rows = conn.execute(
+                        """
+                        SELECT id, goods_id, item_name_cn, buy_price, bought_at,
+                               quantity, platform, sell_fee_rate, withdraw_fee_rate,
+                               stop_loss_pct, note
+                        FROM positions
+                        WHERE goods_id = ?
+                        ORDER BY bought_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (int(goods_id), max(1, int(limit))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT id, goods_id, item_name_cn, buy_price, bought_at,
+                               quantity, platform, sell_fee_rate, withdraw_fee_rate,
+                               stop_loss_pct, note
+                        FROM positions
+                        ORDER BY bought_at DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (max(1, int(limit)),),
+                    ).fetchall()
+                return [self._row_to_position_record(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_position_by_goods_id(self, goods_id: int) -> PositionRecord | None:
+        """Return the most recent PositionRecord for `goods_id`, or None."""
+        rows = self.get_positions(goods_id=goods_id, limit=1)
+        return rows[0] if rows else None
+
+    def get_active_position_map(self) -> dict[int, PositionRecord]:
+        """Return a mapping of `goods_id -> latest PositionRecord` across all held items."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, goods_id, item_name_cn, buy_price, bought_at,
+                           quantity, platform, sell_fee_rate, withdraw_fee_rate,
+                           stop_loss_pct, note
+                    FROM positions
+                    ORDER BY bought_at DESC, id DESC
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+        active: dict[int, PositionRecord] = {}
+        for r in rows:
+            gid = int(r["goods_id"])
+            if gid not in active:
+                active[gid] = self._row_to_position_record(r)
+        return active

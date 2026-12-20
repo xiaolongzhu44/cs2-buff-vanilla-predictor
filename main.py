@@ -1,4 +1,4 @@
-"""Entry point for CS2 BUFF Vanilla Series Monitor & 3-Month Floor Forecast."""
+"""Entry point for BUFF Lens — CS2 Vanilla Series Monitor & 3-Month Floor Forecast."""
 
 from __future__ import annotations
 
@@ -18,12 +18,20 @@ def _ensure_project_on_path() -> None:
         sys.path.insert(0, base_str)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     _ensure_project_on_path()
-    try:
-        from src.app import run_app
+    args = list(sys.argv[1:] if argv is None else argv)
+    use_classic_tk = "--classic-tk" in args
 
-        run_app(auto_start_refresh=True)
+    try:
+        if use_classic_tk:
+            from src.app import run_app
+
+            run_app(auto_start_refresh=True)
+        else:
+            from src.webview_app import run_webview_app
+
+            run_webview_app(debug=("--debug" in args))
         return 0
     except Exception:
         err_text = traceback.format_exc()
@@ -33,7 +41,7 @@ def main() -> int:
 
             tmp_root = tk.Tk()
             tmp_root.withdraw()
-            messagebox.showerror("启动失败 - CS2 BUFF 无涂装监控", f"程序启动时发生异常：\n\n{err_text}")
+            messagebox.showerror("启动失败 - BUFF Lens", f"程序启动时发生异常：\n\n{err_text}")
             tmp_root.destroy()
         except Exception:
             if sys.stderr is not None:

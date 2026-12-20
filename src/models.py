@@ -68,7 +68,7 @@ class ForecastResult:
 
 @dataclass
 class RentalRecord:
-    """User-recorded rental price entry for a CS2 item."""
+    """User-recorded or live-fetched rental price entry for a CS2 item."""
 
     goods_id: int
     item_name_cn: str
@@ -80,6 +80,8 @@ class RentalRecord:
     deposit: float = 0.0
     platform: str = "悠悠有品"
     note: str = ""
+    is_live: bool = False
+    source_detail: str = ""
 
 
 @dataclass
@@ -107,3 +109,58 @@ class RentVsBuyAnalysis:
     daily_cum_rent: list[float] = field(default_factory=list)
     daily_buy_downside_cost: list[float] = field(default_factory=list)
     daily_buy_median_cost: list[float] = field(default_factory=list)
+
+
+@dataclass
+class PositionRecord:
+    """Purchased CS2 item position record for fee breakeven and stop-loss tracking."""
+
+    goods_id: int
+    item_name_cn: str
+    buy_price: float
+    bought_at: int
+    position_id: int | None = None
+    quantity: int = 1
+    platform: str = "网易BUFF"
+    sell_fee_rate: float = 0.015
+    withdraw_fee_rate: float = 0.01
+    stop_loss_pct: float = 0.12
+    note: str = ""
+
+
+@dataclass
+class PositionAnalysis:
+    """Breakeven, unrealized PnL, and daily-trend stop-loss analysis for a purchased item."""
+
+    goods_id: int
+    item_name_cn: str
+    quantity: int
+    buy_price: float
+    current_sell_min: float
+    current_buy_max: float
+    sell_fee_rate: float
+    withdraw_fee_rate: float
+    buff_breakeven_price: float
+    rmb_breakeven_price: float
+    net_proceeds_sell_min: float
+    net_proceeds_buy_max: float
+    buff_balance_sell_min: float
+    unrealized_pnl_cny: float
+    unrealized_pnl_pct: float
+    needed_gain_to_rmb_breakeven_pct: float
+    drawdown_from_buy_pct: float
+    drawdown_from_peak_pct: float
+    peak_price_since_buy: float
+    trend_status: str
+    daily_change_pct: float | None
+    change_7d_pct: float | None
+    change_30d_pct: float | None
+    consecutive_down_days: int
+    support_price: float
+    stop_loss_price: float
+    action_signal: str
+    risk_score: float
+    estimated_stop_window: str
+    summary_text: str
+    history_dates: list[str] = field(default_factory=list)
+    history_prices: list[float] = field(default_factory=list)

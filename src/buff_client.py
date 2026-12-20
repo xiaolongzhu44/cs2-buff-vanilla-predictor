@@ -538,9 +538,32 @@ class BuffClient:
         )
         data = payload.get("data") or {}
         item_info = self.parse_item_info(data)
+        if item_info.icon_url and self.storage is not None:
+            try:
+                self.storage.update_watchlist_icon(item_info.goods_id, item_info.icon_url)
+            except Exception:
+                pass
         result = (item_info, data)
         self._cache.set(cache_key, result, self.snapshot_cache_ttl_sec)
         return result
+
+    def fetch_rent_orders(self, goods_id: int, force_refresh: bool = False) -> dict[str, Any]:
+        """Fetch public page-1 BUFF lease listings (`/api/market/goods/rent_order`)."""
+        cache_key = f"rent_order:{int(goods_id)}"
+        if not force_refresh:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        payload = self._request_json(
+            "/api/market/goods/rent_order",
+            params={"game": "csgo", "goods_id": int(goods_id), "page_num": 1},
+            use_cookie=True,
+            allow_login_required=True,
+        )
+        if payload.get("code") == "OK":
+            self._cache.set(cache_key, payload, self.snapshot_cache_ttl_sec)
+        return payload
 
     def fetch_market_snapshot(
         self,

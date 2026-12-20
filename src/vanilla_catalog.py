@@ -156,6 +156,7 @@ class KnifeEntry:
     is_vanilla: bool
     name_cn: str
     market_hash_name: str
+    icon_url: str = ""
 
     def to_item_info(self) -> ItemInfo:
         """Convert this catalog record to an ItemInfo instance."""
@@ -165,7 +166,7 @@ class KnifeEntry:
             name_en=self.market_hash_name,
             category="匕首",
             is_vanilla=self.is_vanilla and not self.is_stattrak,
-            icon_url="",
+            icon_url=self.icon_url,
         )
 
 
@@ -179,6 +180,20 @@ def _resolve_knives_data_path() -> Path | None:
         candidates.append(Path(meipass) / "data" / "knives_cn.json")
     for p in candidates:
         if p.exists():
+            return p
+    return None
+
+
+def get_bundled_icon_path(goods_id: int) -> Path | None:
+    """Return path to a pre-bundled Vanilla WebP icon if present (source or PyInstaller)."""
+    gid = int(goods_id)
+    candidates = [Path(__file__).resolve().parent / "data" / "icons" / f"{gid}.webp"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "src" / "data" / "icons" / f"{gid}.webp")
+        candidates.append(Path(meipass) / "data" / "icons" / f"{gid}.webp")
+    for p in candidates:
+        if p.is_file():
             return p
     return None
 
@@ -201,6 +216,7 @@ def load_knife_catalog() -> tuple[KnifeEntry, ...]:
                 is_vanilla=True,
                 name_cn=item.name_cn,
                 market_hash_name=item.name_en,
+                icon_url=item.icon_url,
             )
             for item in VANILLA_KNIVES
         )
@@ -219,6 +235,7 @@ def load_knife_catalog() -> tuple[KnifeEntry, ...]:
             is_vanilla=bool(row["is_vanilla"]),
             name_cn=str(row["name_cn"]),
             market_hash_name=str(row["market_hash_name"]),
+            icon_url=str(row.get("icon_url") or ""),
         )
         for row in raw
     ]

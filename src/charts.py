@@ -15,7 +15,12 @@ import matplotlib.dates as mdates
 from matplotlib.figure import Figure
 import matplotlib.ticker as mticker
 
-from src.models import ForecastResult, MarketSnapshot, RentVsBuyAnalysis
+from src.models import (
+    ForecastResult,
+    MarketSnapshot,
+    PositionAnalysis,
+    RentVsBuyAnalysis,
+)
 
 # Dark financial terminal palette shared with app.py
 BG_PANEL = "#161b22"
@@ -312,6 +317,215 @@ class ForecastChartPanel(ttk.Frame):
 
         self.canvas.draw_idle()
 
+    def update_position_chart(
+        self,
+        analysis: PositionAnalysis | None,
+        forecast: ForecastResult | None = None,
+        item_name: str = "",
+    ) -> None:
+        """Plot daily history + forecast alongside buy, BUFF/RMB breakeven, stop-loss, and support lines."""
+        if analysis is None:
+            title_prefix = f"【{item_name}】" if item_name else "当前饰品"
+            self.clear(
+                f"{title_prefix}尚未录入购入持仓记录\n"
+                "请点击上方“我的持仓/止损”或右侧“录入购入价”，即可查看每日走势、回本线与止损线"
+            )
+            return
+
+        self.ax.clear()
+        self._style_axes()
+
+        all_prices: list[float] = [
+            analysis.buy_price,
+            analysis.buff_breakeven_price,
+            analysis.rmb_breakeven_price,
+            analysis.stop_loss_price,
+            analysis.support_price,
+        ]
+        if analysis.current_sell_min > 0:
+            all_prices.append(analysis.current_sell_min)
+
+        hist_dates = [_parse_date_str(d) for d in analysis.history_dates]
+        hist_prices = list(analysis.history_prices)
+        n_hist = min(len(hist_dates), len(hist_prices))
+        hist_dates = hist_dates[:n_hist]
+        hist_prices = hist_prices[:n_hist]
+        all_prices.extend(p for p in hist_prices if p > 0)
+
+        now_dt = hist_dates[-1] if hist_dates else datetime.now()
+        if n_hist >= 2:
+            self.ax.plot(
+                hist_dates,
+                hist_prices,
+                color=COLOR_HISTORY,
+                linewidth=2.0,
+                marker="o",
+                markersize=3.2,
+                label=f"每日价格走势 ({n_hist}天)",
+                zorder=5,
+            )
+        elif n_hist == 1:
+            self.ax.scatter(
+                hist_dates,
+                hist_prices,
+                color=COLOR_HISTORY,
+                s=45,
+                label=f"当前在售 ¥{hist_prices[0]:,.0f}",
+                zorder=6,
+            )
+
+        # Optional 90-day forecast band on the right
+        if (
+            forecast is not None
+            and forecast.daily_dates
+            and forecast.daily_median
+            and forecast.daily_floor
+        ):
+            f_dates = [_parse_date_str(d) for d in forecast.daily_dates]
+            nf = min(len(f_dates), len(forecast.daily_median), len(forecast.daily_floor))
+            f_dates = f_dates[:nf]
+            f_med = forecast.daily_median[:nf]
+            f_flr = forecast.daily_floor[:nf]
+            if nf > 0:
+                all_prices.extend(f_med)
+                all_prices.extend(f_flr)
+                if hist_dates:
+                    self.ax.plot(
+                        [now_dt, f_dates[0]],
+                        [hist_prices[-1], f_med[0]],
+                        color=COLOR_TRADE,
+                        linewidth=1.1,
+                        alpha=0.6,
+                    )
+                self.ax.fill_between(
+                    f_dates,
+                    f_flr,
+                    f_med,
+                    color=COLOR_TRADE,
+                    alpha=0.10,
+                    label="未来90天底价-中位预测区间",
+                    zorder=2,
+                )
+                self.ax.plot(
+                    f_dates,
+                    f_med,
+                    color=COLOR_TRADE,
+                    linewidth=1.3,
+                    linestyle=":",
+                    alpha=0.85,
+                    label="未来90天中位预测",
+                    zorder=3,
+                )
+
+        # Reference lines: Buy, BUFF breakeven, RMB breakeven, Stop-loss, Support
+        self.ax.axhline(
+            analysis.rmb_breakeven_price,
+            color=COLOR_MEDIAN,
+            linewidth=1.9,
+            linestyle="-",
+            label=f"RMB到手回本价 ¥{analysis.rmb_breakeven_price:,.0f}",
+            zorder=4,
+        )
+        self.ax.axhline(
+            analysis.buff_breakeven_price,
+            color=COLOR_SUPPORT,
+            linewidth=1.3,
+            linestyle="-.",
+            label=f"BUFF余额回本价 ¥{analysis.buff_breakeven_price:,.0f}",
+            zorder=4,
+        )
+        self.ax.axhline(
+            analysis.buy_price,
+            color=TEXT_PRIMARY,
+            linewidth=1.1,
+            linestyle=":",
+            alpha=0.85,
+            label=f"买入单价 ¥{analysis.buy_price:,.0f}",
+            zorder=3,
+        )
+        self.ax.axhline(
+            analysis.stop_loss_price,
+            color=COLOR_FLOOR,
+            linewidth=1.8,
+            linestyle="--",
+            label=f"参考止损价 ¥{analysis.stop_loss_price:,.0f}",
+            zorder=4,
+        )
+        if analysis.support_price > 0:
+            self.ax.axhline(
+                analysis.support_price,
+                color=COLOR_TRADE,
+                linewidth=1.1,
+                linestyle=":",
+                alpha=0.8,
+                label=f"关键支撑位 ¥{analysis.support_price:,.0f}",
+                zorder=3,
+            )
+
+        # Subtle profit vs stop-loss shading
+        valid_prices = [p for p in all_prices if p > 0]
+        if valid_prices:
+            p_min = min(valid_prices)
+            p_max = max(valid_prices)
+            span = max(p_max - p_min, p_max * 0.08, 20.0)
+            y_lo = max(0.0, p_min - span * 0.14)
+            y_hi = p_max + span * 0.18
+            self.ax.set_ylim(y_lo, y_hi)
+            if y_hi > analysis.rmb_breakeven_price:
+                self.ax.axhspan(
+                    analysis.rmb_breakeven_price,
+                    y_hi,
+                    color=COLOR_MEDIAN,
+                    alpha=0.05,
+                    zorder=1,
+                )
+            if analysis.stop_loss_price > y_lo:
+                self.ax.axhspan(
+                    y_lo,
+                    analysis.stop_loss_price,
+                    color=COLOR_FLOOR,
+                    alpha=0.06,
+                    zorder=1,
+                )
+
+        if analysis.current_sell_min > 0:
+            self.ax.scatter(
+                [now_dt],
+                [analysis.current_sell_min],
+                color=COLOR_SELL,
+                s=46,
+                marker="D",
+                zorder=7,
+            )
+
+        self.ax.axvline(now_dt, color=TEXT_MUTED, linewidth=0.9, linestyle=":", alpha=0.7)
+        self.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"¥{x:,.0f}"))
+        self.ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=8))
+        self.ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))
+
+        title_name = item_name or analysis.item_name_cn or f"Goods #{analysis.goods_id}"
+        self.ax.set_title(
+            f"{title_name}  |  持仓止损与回本分析 [{analysis.action_signal} · 风险{analysis.risk_score:.0f}]",
+            color=TEXT_PRIMARY,
+            fontsize=10.5,
+            fontweight="bold",
+            pad=10,
+            loc="left",
+        )
+
+        legend = self.ax.legend(
+            loc="upper left",
+            fontsize=7.6,
+            facecolor=BG_PANEL,
+            edgecolor=BORDER_COLOR,
+            labelcolor=TEXT_PRIMARY,
+            framealpha=0.88,
+            ncol=2,
+        )
+        legend.set_zorder(10)
+
+        self.canvas.draw_idle()
+
     def update_rent_vs_buy_chart(
         self,
         analysis: RentVsBuyAnalysis | None,
@@ -457,6 +671,215 @@ class ForecastChartPanel(ttk.Frame):
         legend = self.ax.legend(
             loc="upper left",
             fontsize=7.8,
+            facecolor=BG_PANEL,
+            edgecolor=BORDER_COLOR,
+            labelcolor=TEXT_PRIMARY,
+            framealpha=0.88,
+            ncol=2,
+        )
+        legend.set_zorder(10)
+
+        self.canvas.draw_idle()
+
+    def update_position_chart(
+        self,
+        analysis: PositionAnalysis | None,
+        forecast: ForecastResult | None = None,
+        item_name: str = "",
+    ) -> None:
+        """Plot daily history + forecast alongside buy, BUFF/RMB breakeven, stop-loss, and support lines."""
+        if analysis is None:
+            title_prefix = f"【{item_name}】" if item_name else "当前饰品"
+            self.clear(
+                f"{title_prefix}尚未录入购入持仓记录\n"
+                "请点击上方“我的持仓/止损”或右侧“录入购入价”，即可查看每日走势、回本线与止损线"
+            )
+            return
+
+        self.ax.clear()
+        self._style_axes()
+
+        all_prices: list[float] = [
+            analysis.buy_price,
+            analysis.buff_breakeven_price,
+            analysis.rmb_breakeven_price,
+            analysis.stop_loss_price,
+            analysis.support_price,
+        ]
+        if analysis.current_sell_min > 0:
+            all_prices.append(analysis.current_sell_min)
+
+        hist_dates = [_parse_date_str(d) for d in analysis.history_dates]
+        hist_prices = list(analysis.history_prices)
+        n_hist = min(len(hist_dates), len(hist_prices))
+        hist_dates = hist_dates[:n_hist]
+        hist_prices = hist_prices[:n_hist]
+        all_prices.extend(p for p in hist_prices if p > 0)
+
+        now_dt = hist_dates[-1] if hist_dates else datetime.now()
+        if n_hist >= 2:
+            self.ax.plot(
+                hist_dates,
+                hist_prices,
+                color=COLOR_HISTORY,
+                linewidth=2.0,
+                marker="o",
+                markersize=3.2,
+                label=f"每日价格走势 ({n_hist}天)",
+                zorder=5,
+            )
+        elif n_hist == 1:
+            self.ax.scatter(
+                hist_dates,
+                hist_prices,
+                color=COLOR_HISTORY,
+                s=45,
+                label=f"当前在售 ¥{hist_prices[0]:,.0f}",
+                zorder=6,
+            )
+
+        # Optional 90-day forecast band on the right
+        if (
+            forecast is not None
+            and forecast.daily_dates
+            and forecast.daily_median
+            and forecast.daily_floor
+        ):
+            f_dates = [_parse_date_str(d) for d in forecast.daily_dates]
+            nf = min(len(f_dates), len(forecast.daily_median), len(forecast.daily_floor))
+            f_dates = f_dates[:nf]
+            f_med = forecast.daily_median[:nf]
+            f_flr = forecast.daily_floor[:nf]
+            if nf > 0:
+                all_prices.extend(f_med)
+                all_prices.extend(f_flr)
+                if hist_dates:
+                    self.ax.plot(
+                        [now_dt, f_dates[0]],
+                        [hist_prices[-1], f_med[0]],
+                        color=COLOR_TRADE,
+                        linewidth=1.1,
+                        alpha=0.6,
+                    )
+                self.ax.fill_between(
+                    f_dates,
+                    f_flr,
+                    f_med,
+                    color=COLOR_TRADE,
+                    alpha=0.10,
+                    label="未来90天底价-中位预测区间",
+                    zorder=2,
+                )
+                self.ax.plot(
+                    f_dates,
+                    f_med,
+                    color=COLOR_TRADE,
+                    linewidth=1.3,
+                    linestyle=":",
+                    alpha=0.85,
+                    label="未来90天中位预测",
+                    zorder=3,
+                )
+
+        # Reference lines: Buy, BUFF breakeven, RMB breakeven, Stop-loss, Support
+        self.ax.axhline(
+            analysis.rmb_breakeven_price,
+            color=COLOR_MEDIAN,
+            linewidth=1.9,
+            linestyle="-",
+            label=f"RMB到手回本价 ¥{analysis.rmb_breakeven_price:,.0f}",
+            zorder=4,
+        )
+        self.ax.axhline(
+            analysis.buff_breakeven_price,
+            color=COLOR_SUPPORT,
+            linewidth=1.3,
+            linestyle="-.",
+            label=f"BUFF余额回本价 ¥{analysis.buff_breakeven_price:,.0f}",
+            zorder=4,
+        )
+        self.ax.axhline(
+            analysis.buy_price,
+            color=TEXT_PRIMARY,
+            linewidth=1.1,
+            linestyle=":",
+            alpha=0.85,
+            label=f"买入单价 ¥{analysis.buy_price:,.0f}",
+            zorder=3,
+        )
+        self.ax.axhline(
+            analysis.stop_loss_price,
+            color=COLOR_FLOOR,
+            linewidth=1.8,
+            linestyle="--",
+            label=f"参考止损价 ¥{analysis.stop_loss_price:,.0f}",
+            zorder=4,
+        )
+        if analysis.support_price > 0:
+            self.ax.axhline(
+                analysis.support_price,
+                color=COLOR_TRADE,
+                linewidth=1.1,
+                linestyle=":",
+                alpha=0.8,
+                label=f"关键支撑位 ¥{analysis.support_price:,.0f}",
+                zorder=3,
+            )
+
+        # Subtle profit vs stop-loss shading
+        valid_prices = [p for p in all_prices if p > 0]
+        if valid_prices:
+            p_min = min(valid_prices)
+            p_max = max(valid_prices)
+            span = max(p_max - p_min, p_max * 0.08, 20.0)
+            y_lo = max(0.0, p_min - span * 0.14)
+            y_hi = p_max + span * 0.18
+            self.ax.set_ylim(y_lo, y_hi)
+            if y_hi > analysis.rmb_breakeven_price:
+                self.ax.axhspan(
+                    analysis.rmb_breakeven_price,
+                    y_hi,
+                    color=COLOR_MEDIAN,
+                    alpha=0.05,
+                    zorder=1,
+                )
+            if analysis.stop_loss_price > y_lo:
+                self.ax.axhspan(
+                    y_lo,
+                    analysis.stop_loss_price,
+                    color=COLOR_FLOOR,
+                    alpha=0.06,
+                    zorder=1,
+                )
+
+        if analysis.current_sell_min > 0:
+            self.ax.scatter(
+                [now_dt],
+                [analysis.current_sell_min],
+                color=COLOR_SELL,
+                s=46,
+                marker="D",
+                zorder=7,
+            )
+
+        self.ax.axvline(now_dt, color=TEXT_MUTED, linewidth=0.9, linestyle=":", alpha=0.7)
+        self.ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"¥{x:,.0f}"))
+        self.ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=8))
+        self.ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))
+
+        title_name = item_name or analysis.item_name_cn or f"Goods #{analysis.goods_id}"
+        self.ax.set_title(
+            f"{title_name}  |  持仓止损与回本分析 [{analysis.action_signal} · 风险{analysis.risk_score:.0f}]",
+            color=TEXT_PRIMARY,
+            fontsize=10.5,
+            fontweight="bold",
+            pad=10,
+            loc="left",
+        )
+
+        legend = self.ax.legend(
+            loc="upper left",
+            fontsize=7.6,
             facecolor=BG_PANEL,
             edgecolor=BORDER_COLOR,
             labelcolor=TEXT_PRIMARY,
